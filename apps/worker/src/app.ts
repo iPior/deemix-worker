@@ -1,9 +1,10 @@
 import { timingSafeEqual } from "node:crypto";
 import {
-	CreateJobSchema, errorMessages, JobParamsSchema, type ErrorCode, type ProtocolError,
+	CreateJobSchema, errorMessages, FileParamsSchema, JobParamsSchema, type ErrorCode, type ProtocolError,
 } from "@deemix-worker/protocol";
 import rateLimit from "@fastify/rate-limit";
 import Fastify, { LogController, type FastifyReply, type FastifyRequest } from "fastify";
+import { Transfers } from "./transfer.js";
 import { JobQueue, type JobRunner } from "./queue.js";
 import { InMemoryJobRepository, type JobRepository } from "./jobs.js";
 
@@ -13,7 +14,14 @@ interface WorkerOptions {
 	token: string;
 	jobs?: JobRepository;
 	runner?: JobRunner;
+	dataDir?: string;
+	maxTransfers?: number;
+	ttlSeconds?: number;
 	logStream?: { write(message: string): void };
+}
+
+function hasInput(request: FastifyRequest) {
+	return request.body !== undefined || Object.keys(request.query as object).length > 0;
 }
 
 function publicError(code: ErrorCode): ProtocolError {
@@ -33,7 +41,9 @@ function authorized(request: FastifyRequest, expected: Buffer) {
 	return count === 1 && supplied.length === expected.length && timingSafeEqual(supplied, expected);
 }
 
-export function buildApp({ token, jobs = new InMemoryJobRepository(), runner, logStream }: WorkerOptions) {
+export function buildApp({
+	token, jobs = new InMemoryJobRepository(), runner, logStream, dataDir, maxTransfers = 3, ttlSeconds,
+}: WorkerOptions) {
 	const expected = Buffer.from(token);
 
 	async function protect(request: FastifyRequest, reply: FastifyReply) {
@@ -94,8 +104,63 @@ export function buildApp({ token, jobs = new InMemoryJobRepository(), runner, lo
 
 	app.get("/health", () => ({ status: "ok" }));
 	if (runner) {
-		const queue = new JobQueue(jobs, runner);
-		app.addHook("preClose", () => queue.stop());
+		const queue = new JobQueue(jobs, runner, dataDir, ttlSeconds);
+		const transfers = new Transfers(maxTransfers);
+		app.addHook("preClose", async () => {
+			await transfers.stop();
+			await queue.stop();
+		});
+
+		app.get("/v1/jobs/:jobId/files", (request, reply) => {
+			const params = JobParamsSchema.safeParse(request.params);
+			if (!params.success || hasInput(request)) {
+				return reply.code(400).send(publicError("INVALID_REQUEST"));
+			}
+			const files = queue.output(params.data.jobId);
+			if (!files) return reply.code(404).send(publicError("JOB_NOT_FOUND"));
+			return files.manifest();
+		});
+
+		app.get("/v1/jobs/:jobId/files/:fileId", { exposeHeadRoute: false }, async (request, reply) => {
+			const params = FileParamsSchema.safeParse(request.params);
+			if (!params.success || hasInput(request)) {
+				return reply.code(400).send(publicError("INVALID_REQUEST"));
+			}
+			const { jobId, fileId } = params.data;
+			const files = queue.output(jobId);
+			if (!files) return reply.code(404).send(publicError("JOB_NOT_FOUND"));
+			const error = await transfers.send(files, fileId, request.headers.range, reply, () => queue.cleanup(jobId));
+			if (error === "missing") return reply.code(404).send(publicError("FILE_NOT_FOUND"));
+			if (error === "invalid") return reply.code(416).send(publicError("INVALID_REQUEST"));
+			if (error === "busy") return reply.code(429).send(publicError("RATE_LIMITED"));
+			return reply;
+		});
+
+		app.post("/v1/jobs/:jobId/files/:fileId/ack", (request, reply) => {
+			const params = FileParamsSchema.safeParse(request.params);
+			if (!params.success || hasInput(request)) {
+				return reply.code(400).send(publicError("INVALID_REQUEST"));
+			}
+			const { jobId, fileId } = params.data;
+			const files = queue.output(jobId);
+			if (!files) return reply.code(404).send(publicError("JOB_NOT_FOUND"));
+			const file = files.get(fileId);
+			if (!file) return reply.code(404).send(publicError("FILE_NOT_FOUND"));
+			file.entry.status = "acknowledged";
+			queue.cleanup(jobId);
+			return { jobId, fileId, status: "acknowledged" };
+		});
+
+		app.delete("/v1/jobs/:jobId", (request, reply) => {
+			const params = JobParamsSchema.safeParse(request.params);
+			if (!params.success || hasInput(request)) {
+				return reply.code(400).send(publicError("INVALID_REQUEST"));
+			}
+			const { jobId } = params.data;
+			if (!queue.output(jobId)) return reply.code(404).send(publicError("JOB_NOT_FOUND"));
+			if (!queue.cleanup(jobId, true)) return reply.code(409).send(publicError("INVALID_JOB_STATE"));
+			return reply.code(204).send();
+		});
 
 		app.post<{ Querystring: Record<string, unknown> }>("/v1/jobs", (request, reply) => {
 			const body = CreateJobSchema.safeParse(request.body);

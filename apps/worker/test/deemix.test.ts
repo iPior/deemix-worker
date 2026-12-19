@@ -1,8 +1,11 @@
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join, relative } from "node:path";
 import { randomUUID } from "node:crypto";
 import { JobEventSchema, JobSchema, type Bitrate } from "@deemix-worker/protocol";
 import { Collection, DEFAULT_SETTINGS, Downloader, type Settings } from "deemix";
 import { Deezer, TrackFormats } from "deezer-sdk";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { createDeemixRunner } from "../src/deemix.js";
 import { InMemoryJobRepository } from "../src/jobs.js";
 import { JobQueue } from "../src/queue.js";
@@ -17,22 +20,28 @@ function fixture() {
 		type: "playlist", id: 1, bitrate, size: 2,
 		collection: { tracks: [1, 2].map(id => ({ id, artist: { name: "artist" } })) },
 	}));
-	const runner = createDeemixRunner(session, id => "/fixture/" + id, generate);
+	const runner = createDeemixRunner(session, generate);
+	const root = mkdtempSync(join(tmpdir(), "adapter-"));
+	onTestFinished(() => rmSync(root, { recursive: true, force: true }));
 	const jobs = new InMemoryJobRepository();
-	const queue = new JobQueue(jobs, runner);
+	const queue = new JobQueue(jobs, runner, root);
+	onTestFinished(() => queue.stop());
 	const after = vi.spyOn(Downloader.prototype, "afterDownloadCollection").mockResolvedValue();
 	const download = vi.spyOn(Downloader.prototype, "download");
-	return { session, queue, jobs, generate, after, download };
+	return { root, session, queue, jobs, generate, after, download };
 }
 
 test("real Downloader bridges aggregate progress and partial counts with isolated per-job settings", async () => {
-	const { session, queue, jobs, generate, download, after } = fixture();
+	const { root, session, queue, jobs, generate, download, after } = fixture();
 	const defaults = structuredClone(DEFAULT_SETTINGS);
 	const settings: Settings[] = [];
 	const secret = randomUUID();
 	download.mockImplementation(async function (this: Downloader, { trackAPI }) {
 		if (trackAPI.id === 2) throw new Error("/private/" + secret);
-		this.listener.send("updateQueue", { downloaded: true, downloadPath: "/private/" + secret });
+		const path = join(this.settings.downloadLocation, "song.mp3");
+		writeFileSync(path, "fixture");
+		this.listener.send("updateQueue", { downloaded: true, downloadPath: path });
+		this.listener.send("updateQueue", { downloaded: true, downloadPath: path });
 		this.downloadObject.downloaded++;
 		return {};
 	});
@@ -47,15 +56,21 @@ test("real Downloader bridges aggregate progress and partial counts with isolate
 		const { jobId } = queue.submit({ url, bitrate })!;
 		await vi.waitFor(() => expect(jobs.get(jobId)?.status).toBe("completed"));
 		expect(generate).toHaveBeenLastCalledWith(session, url, formats[bitrate], {}, expect.any(Object));
+		const directory = settings.at(-1)!.downloadLocation;
+		expect(basename(directory)).toBe(jobId);
+		expect(relative(root, directory)).not.toMatch(/^\.\./);
+		expect(existsSync(directory)).toBe(true);
 		expect(settings.at(-1)).toMatchObject({
-			downloadLocation: "/fixture/" + jobId, maxBitrate: formats[bitrate], executeCommand: "", logErrors: false,
+			maxBitrate: formats[bitrate], executeCommand: "", logErrors: false,
 		});
 		const summary = { successfulTracks: 1, failedTracks: 1 };
 		expect(JobSchema.parse(jobs.get(jobId))).toMatchObject({ summary });
 		const history = queue.events(jobId)!.history.map(event => JobEventSchema.parse(event));
-		expect(history.map(event => event.type)).toEqual(["jobQueued", "jobStarted", "trackProgress", "jobFinished"]);
+		expect(history.map(event => event.type)).toEqual(["jobQueued", "jobStarted", "trackProgress", "fileReady", "jobFinished"]);
 		expect(history[2]?.data).toEqual({ percent: 50 });
-		expect(history[3]?.data).toEqual(summary);
+		expect(history[3]?.data).toMatchObject({ relativePath: "song.mp3", size: 7 });
+		expect(history[4]?.data).toEqual(summary);
+		expect(JSON.stringify(history)).not.toContain(root);
 		expect(JSON.stringify(history)).not.toContain(secret);
 	}
 	expect(new Set(settings.map(s => s.tags)).size).toBe(3);
@@ -135,4 +150,32 @@ test.each([
 		expect(job).toMatchObject({ status: "failed", error: { code: "INTERNAL_ERROR" } });
 		expect(terminal).toMatchObject({ type: "jobFailed", data: { code: "INTERNAL_ERROR" } });
 	}
+});
+
+test("rejects out-of-job completion notifications without publishing the engine path", async () => {
+	const { root, queue, jobs, download } = fixture();
+	const path = join(root, randomUUID());
+	writeFileSync(path, "unrelated");
+	download.mockImplementation(async function (this: Downloader) {
+		this.listener.send("updateQueue", { downloaded: true, downloadPath: path });
+		this.downloadObject.downloaded++;
+		return {};
+	});
+	const { jobId } = queue.submit({ url, bitrate: "320" })!;
+	await vi.waitFor(() => expect(jobs.get(jobId)?.status).toBe("failed"));
+	const events = queue.events(jobId)!.history;
+	expect(events.some(event => event.type === "fileReady")).toBe(false);
+	expect(JSON.stringify(events)).not.toContain(path);
+	expect(existsSync(path)).toBe(true);
+});
+
+test("recognizes a disk error caught by the engine without publishing its message", async () => {
+	const { queue, jobs, download } = fixture();
+	const secret = randomUUID();
+	download.mockRejectedValue(Object.assign(new Error("ENOSPC: write /" + secret), { code: "ENOSPC" }));
+	const { jobId } = queue.submit({ url, bitrate: "128" })!;
+	await vi.waitFor(() => expect(jobs.get(jobId)?.status).toBe("failed"));
+	const events = queue.events(jobId)!.history;
+	expect(events.at(-1)?.data).toMatchObject({ code: "INSUFFICIENT_STORAGE" });
+	expect(JSON.stringify(events)).not.toContain(secret);
 });

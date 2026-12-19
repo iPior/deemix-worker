@@ -14,6 +14,14 @@ function isInterfaceAddress(host: string) {
 	}
 }
 
+function positiveInteger(name: string, value: string) {
+	const n = Number(value);
+	if (!/^\d+$/.test(value) || !Number.isSafeInteger(n) || n < 1) {
+		throw new Error(`${name} must be a positive integer`);
+	}
+	return n;
+}
+
 export function readConfig(env: NodeJS.ProcessEnv) {
 	const host = env.WORKER_HOST ?? "127.0.0.1";
 	const port = env.WORKER_PORT ?? "6595";
@@ -26,5 +34,11 @@ export function readConfig(env: NodeJS.ProcessEnv) {
 	if (!token || !/^[A-Za-z0-9._~+/-]+=*$/.test(token)) {
 		throw new Error("WORKER_TOKEN must be a nonempty bearer token");
 	}
-	return { host, port: Number(port), token, mockJobs: env.WORKER_MOCK_JOBS === "true" };
+	const dataDir = env.WORKER_DATA_DIR;
+	if (dataDir !== undefined && !dataDir.trim()) throw new Error("WORKER_DATA_DIR must be nonempty");
+	return {
+		host, port: Number(port), token, mockJobs: env.WORKER_MOCK_JOBS === "true", dataDir,
+		maxTransfers: positiveInteger("WORKER_MAX_TRANSFERS", env.WORKER_MAX_TRANSFERS ?? "3"),
+		ttlSeconds: positiveInteger("WORKER_FILE_TTL_SECONDS", env.WORKER_FILE_TTL_SECONDS ?? "86400"),
+	};
 }

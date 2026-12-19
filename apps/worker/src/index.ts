@@ -3,9 +3,9 @@ import { readConfig } from "./config.js";
 import { mockRunner } from "./queue.js";
 
 async function start() {
-	const { host, port, token, mockJobs } = readConfig(process.env);
-	const app = buildApp({ token, runner: mockJobs ? mockRunner : undefined });
-	if (mockJobs) app.log.warn("Mock jobs enabled. Progress is simulated and no files are downloaded.");
+	const { host, port, mockJobs, ...options } = readConfig(process.env);
+	const app = buildApp({ ...options, runner: mockJobs ? mockRunner : undefined });
+	if (mockJobs) app.log.warn("Mock jobs enabled. Only synthetic files are produced.");
 	await app.listen({ host, port });
 
 	async function shutdown() {
@@ -22,6 +22,6 @@ async function start() {
 }
 
 start().catch(() => {
-	console.error("Worker startup failed. Check WORKER_HOST, WORKER_PORT and WORKER_TOKEN.");
+	console.error("Worker startup failed. Check worker configuration.");
 	process.exitCode = 1;
 });
