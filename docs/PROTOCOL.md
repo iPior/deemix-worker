@@ -2,7 +2,15 @@
 
 The [protocol package](../packages/protocol/src/index.ts) exports strict Zod
 schemas and inferred TypeScript types. The routes below describe the contract
-for the future worker and CLI. Run the offline tests with
+for planned jobs and transfers. The [worker](../README.md#run-the-worker)
+currently exposes only `GET /health`. All requests require an
+`Authorization: Bearer <token>` header. Health returns `{"status":"ok"}` on
+success. Authentication failures use `401 UNAUTHORIZED`, oversized requests
+use `413 INVALID_REQUEST`, requests over quota use `429 RATE_LIMITED`, and
+unexpected failures use `500 INTERNAL_ERROR`. These responses use the
+`ProtocolError` shape with `code` and `message` fields.
+
+Run the offline protocol tests with
 `pnpm --filter @deemix-worker/protocol test`.
 
 ## Jobs
