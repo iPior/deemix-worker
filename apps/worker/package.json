@@ -14,6 +14,8 @@
 	"dependencies": {
 		"@deemix-worker/protocol": "workspace:*",
 		"@fastify/rate-limit": "^11.3.0",
+		"deemix": "workspace:*",
+		"deezer-sdk": "workspace:*",
 		"fastify": "^5.12.10"
 	}
 }

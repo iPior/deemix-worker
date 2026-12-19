@@ -35,10 +35,14 @@ The current workspaces are:
 - `packages/cli`: The upstream local CLI, retained only as a scaffold.
 - `packages/protocol`: [Version 1 contracts](PROTOCOL.md) shared by the worker and future CLI.
 - `apps/worker`: [Fastify service](../README.md#run-the-worker) with authenticated health checks
-  and an in-memory job repository.
+  and opt-in mock jobs with a FIFO queue, cancellation, status and SSE replay.
 
 The existing CLI still creates a downloader on the local machine. It is not yet
-a network client. Job creation and event translation are next.
+a network client. The worker tests its Deemix adapter offline with a synthetic
+playlist, a worker-supplied output location and mocked I/O. There is no live
+session configuration. Before enabling real jobs, review gateway HTTP, disabled
+certificate checks and upstream logging in the SDK and engine. Real output
+directories and file transfer are next.
 
 Run `pnpm run ci` with Node.js 24 and pnpm to lint, type-check, build and test.
 Protocol and worker tests run offline. Two existing SDK tests use live metadata requests.
@@ -169,7 +173,8 @@ resume from its last received event.
 1. Complete. `packages/protocol` defines job, file, error, and event schemas.
 2. Complete. `apps/worker` provides configuration, bearer authentication, `/health`, and
    an in-memory job repository behind an interface.
-3. Add job creation and bridge Deemix listener events into the protocol.
+3. Complete. Authenticated mock jobs implement the v1 lifecycle. The offline
+   adapter translates Deemix progress, cancellation and final counts.
 4. Add isolated job directories, file manifests, and HTTP file transfer.
 5. Convert the existing CLI into an HTTP/SSE client with safe local writes.
 6. Add SQLite persistence and resume behavior.
