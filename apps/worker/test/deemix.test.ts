@@ -97,3 +97,42 @@ test("active cancellation sets the engine flag, including during playlist resolu
 	await vi.waitFor(() => expect(after).toHaveBeenCalled());
 	expect(cancelled).toBe(true);
 });
+
+test.each([
+	{ ids: [1], summary: null },
+	{ ids: [1, 1], summary: null },
+	{ ids: [1, 2], summary: { successfulTracks: 1, failedTracks: 1 } },
+	{ ids: [2, 1, 0], summary: { successfulTracks: 1, failedTracks: 2 } },
+	{ ids: [], summary: { successfulTracks: 0, failedTracks: 0 } },
+])("accounts for rejected fallback lookups when settling playlist $ids", async ({ ids, summary }) => {
+	const realDownload = Downloader.prototype.download;
+	const { session, queue, jobs, generate, download } = fixture();
+	const tracks = ids.map(id => ({ id, artist: { name: "artist" } }));
+	generate.mockResolvedValueOnce(new Collection({
+		type: "playlist", id: 1, size: tracks.length, collection: { tracks },
+	}));
+	const lookup = vi.spyOn(session.gw, "get_track_with_fallback").mockRejectedValue(new Error("private"));
+	download.mockImplementation(async function (this: Downloader, data) {
+		if (data.trackAPI.id === 2) {
+			this.downloadObject.downloaded++;
+			return {};
+		}
+		// Deemix treats ID 0 as unavailable and an unencoded track as eligible for fallback.
+		type Track = NonNullable<Parameters<Downloader["download"]>[1]>;
+		const unencoded: Partial<Track> = { MD5: 0, fallbackID: 42, async parseData(this: Track) { return this; } };
+		return realDownload.call(this, data, unencoded as Track);
+	});
+
+	const { jobId } = queue.submit({ url, bitrate: "320" })!;
+	await vi.waitFor(() => expect(jobs.get(jobId)?.status).not.toBe("running"));
+	expect(lookup).toHaveBeenCalledTimes(ids.filter(id => id === 1).length);
+	const job = JobSchema.parse(jobs.get(jobId));
+	const terminal = JobEventSchema.parse(queue.events(jobId)!.history.at(-1));
+	if (summary) {
+		expect(job).toMatchObject({ status: "completed", summary });
+		expect(terminal).toMatchObject({ type: "jobFinished", data: summary });
+	} else {
+		expect(job).toMatchObject({ status: "failed", error: { code: "INTERNAL_ERROR" } });
+		expect(terminal).toMatchObject({ type: "jobFailed", data: { code: "INTERNAL_ERROR" } });
+	}
+});

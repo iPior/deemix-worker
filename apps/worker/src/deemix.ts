@@ -43,6 +43,10 @@ export function createDeemixRunner(
 			signal.removeEventListener("abort", abort);
 		}
 		if (cancelled || item.isCanceled) return "cancelled";
-		return { successfulTracks: item.downloaded, failedTracks: item.failed };
+
+		// A rejected fallback lookup can drain the engine queue without incrementing
+		// either counter. Every remaining playlist entry is a failure after settlement.
+		const failedTracks = Math.max(item.failed, item.size - item.downloaded);
+		return { successfulTracks: item.downloaded, failedTracks };
 	};
 }
