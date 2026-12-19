@@ -9,9 +9,9 @@ progress, and transfer completed files back to the requesting device.
 - `deezer-sdk`: Deezer API and session integration.
 - `deemix`: Downloading, decryption, metadata, and file organization.
 - `deemix-cli`: Existing local CLI retained as the scaffold for the remote client.
+- `@deemix-worker/protocol`: [Version 1 schemas and types](docs/PROTOCOL.md) for jobs, files, errors and events.
 
-The worker service and shared client/server protocol have not been implemented
-yet.
+The worker service and remote CLI have not been implemented yet.
 
 See [`docs/PROJECT.md`](docs/PROJECT.md) for the agreed architecture, protocol,
 security requirements, and implementation sequence.
@@ -35,9 +35,9 @@ pnpm --filter deemix-cli start -- <url>
 ## Upstream
 
 This project is derived from [bambanah/deemix](https://github.com/bambanah/deemix),
-which revived the original Deemix project created by RemixDev. The `upstream`
-Git remote is retained so fixes to the core packages can be reviewed and
-integrated.
+which revived the original Deemix project created by RemixDev. To review
+upstream fixes in a fresh clone, add the remote once with
+`git remote add upstream https://github.com/bambanah/deemix.git`.
 
 ## License
 
