@@ -29,3 +29,8 @@ out/
 
 .turbo
 tsconfig.tsbuildinfo
+
+# Agent workspaces
+.agents/
+.claude/
+.codex/

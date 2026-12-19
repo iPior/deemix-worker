@@ -1,5 +1,6 @@
 packages:
   - packages/*
+  - apps/*
 
 blockExoticSubdeps: false
 nodeLinker: "hoisted"

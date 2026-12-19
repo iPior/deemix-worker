@@ -1,0 +1,9 @@
+{
+	"extends": "@total-typescript/tsconfig/tsc/no-dom/library-monorepo",
+	"compilerOptions": {
+		"strict": true,
+		"composite": false,
+		"types": []
+	},
+	"include": ["src/**/*.ts"]
+}

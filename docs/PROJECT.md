@@ -23,21 +23,25 @@ deemix-worker download \
 
 This repository was created from
 [`bambanah/deemix`](https://github.com/bambanah/deemix). The upstream Git
-history and `upstream` remote are retained. Commit `9546ef9` removed the Web UI,
+history is retained. See the [README](../README.md#upstream) for local remote
+setup. Commit `9546ef9` removed the Web UI,
 Electron GUI, and their deployment and release configuration.
 
-The remaining packages are:
+The current workspaces are:
 
 - `packages/deezer-sdk`: Deezer API, gateway API, session, and account access.
 - `packages/deemix`: Link resolution, downloading, decryption, metadata,
   tagging, settings, and Spotify conversion.
 - `packages/cli`: The upstream local CLI, retained only as a scaffold.
+- `packages/protocol`: [Version 1 contracts](PROTOCOL.md) shared by the worker and future CLI.
+- `apps/worker`: [Fastify service](../README.md#run-the-worker) with authenticated health checks
+  and an in-memory job repository.
 
 The existing CLI still creates a downloader on the local machine. It is not yet
-a network client. The worker service and shared protocol do not exist yet.
+a network client. Job creation and event translation are next.
 
-The repository currently builds, lints, type-checks, and passes all 63 tests
-with Node.js 24 and pnpm.
+Run `pnpm run ci` with Node.js 24 and pnpm to lint, type-check, build and test.
+Protocol and worker tests run offline. Two existing SDK tests use live metadata requests.
 
 ## Target Architecture
 
@@ -162,8 +166,8 @@ resume from its last received event.
 
 ## Immediate Implementation Order
 
-1. Add `packages/protocol` with job, file, error, and event schemas.
-2. Add `apps/worker` with configuration, bearer authentication, `/health`, and
+1. Complete. `packages/protocol` defines job, file, error, and event schemas.
+2. Complete. `apps/worker` provides configuration, bearer authentication, `/health`, and
    an in-memory job repository behind an interface.
 3. Add job creation and bridge Deemix listener events into the protocol.
 4. Add isolated job directories, file manifests, and HTTP file transfer.
