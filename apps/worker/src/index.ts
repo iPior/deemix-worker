@@ -1,9 +1,11 @@
 import { buildApp } from "./app.js";
 import { readConfig } from "./config.js";
+import { mockRunner } from "./queue.js";
 
 async function start() {
-	const { host, port, token } = readConfig(process.env);
-	const app = buildApp({ token });
+	const { host, port, token, mockJobs } = readConfig(process.env);
+	const app = buildApp({ token, runner: mockJobs ? mockRunner : undefined });
+	if (mockJobs) app.log.warn("Mock jobs enabled. Progress is simulated and no files are downloaded.");
 	await app.listen({ host, port });
 
 	async function shutdown() {

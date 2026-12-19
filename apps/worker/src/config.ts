@@ -26,5 +26,5 @@ export function readConfig(env: NodeJS.ProcessEnv) {
 	if (!token || !/^[A-Za-z0-9._~+/-]+=*$/.test(token)) {
 		throw new Error("WORKER_TOKEN must be a nonempty bearer token");
 	}
-	return { host, port: Number(port), token };
+	return { host, port: Number(port), token, mockJobs: env.WORKER_MOCK_JOBS === "true" };
 }

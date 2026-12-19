@@ -59,6 +59,12 @@ importers:
       '@fastify/rate-limit':
         specifier: ^11.3.0
         version: 11.3.0
+      deemix:
+        specifier: workspace:*
+        version: link:../../packages/deemix
+      deezer-sdk:
+        specifier: workspace:*
+        version: link:../../packages/deezer-sdk
       fastify:
         specifier: ^5.12.10
         version: 5.12.10

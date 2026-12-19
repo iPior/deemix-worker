@@ -1,9 +1,10 @@
 # Worker protocol v1
 
 The [protocol package](../packages/protocol/src/index.ts) exports strict Zod
-schemas and inferred TypeScript types. The routes below describe the contract
-for planned jobs and transfers. The [worker](../README.md#run-the-worker)
-currently exposes only `GET /health`. All requests require an
+schemas and inferred TypeScript types. The [worker](../README.md#run-the-worker)
+exposes `GET /health` by default. Setting `WORKER_MOCK_JOBS=true` also enables
+the job and event routes with simulated progress. Transfers are planned.
+All requests require an
 `Authorization: Bearer <token>` header. Health returns `{"status":"ok"}` on
 success. Authentication failures use `401 UNAUTHORIZED`, oversized requests
 use `413 INVALID_REQUEST`, requests over quota use `429 RATE_LIMITED`, and
@@ -15,7 +16,7 @@ Run the offline protocol tests with
 
 ## Jobs
 
-`POST /v1/jobs` accepts a `CreateJob` and returns a `QueuedJob`.
+`POST /v1/jobs` accepts a JSON `CreateJob` and returns HTTP 202 with a `QueuedJob`.
 
 ```json
 {
@@ -29,15 +30,27 @@ lowercase locale segment, and a positive decimal playlist ID. A trailing
 slash is optional. Short links, query strings and fragments are excluded.
 Bitrate is one of the strings `128`, `320` or `flac`. The CLI keeps its
 destination local. Authentication belongs in the HTTP headers.
+Extra fields, invalid bodies and malformed job IDs return `400 INVALID_REQUEST`.
+Unknown or evicted jobs return `404 JOB_NOT_FOUND`.
+
+Each request creates a distinct job, even for identical playlists. One job
+runs at a time in submission order. The process retains up to 100 jobs,
+including queued and active jobs, with all their events. At capacity, the
+oldest terminal job is evicted on submission. If none can be evicted, the
+worker returns `429 RATE_LIMITED`. Restarting clears all jobs and events.
 
 `GET /v1/jobs/:jobId` returns a `Job` with the submission fields, a UUID
 `jobId`, UTC `createdAt` and the current `status`. A queued job can start or
 be cancelled. A running job can complete, fail or be cancelled.
 `POST /v1/jobs/:jobId/cancel` takes no body and returns a `CancelledJob`
-once cancellation is confirmed.
+with HTTP 200 once cancellation is confirmed. Queued jobs are removed
+immediately. For running jobs, cancellation waits for the runner to stop.
+Repeated cancellation returns the same snapshot. Completed and failed
+jobs return `409 INVALID_JOB_STATE`.
 
 A completed job includes a `summary` with `successfulTracks` and
-`failedTracks`. Partial failures count toward that summary. A failed job
+`failedTracks`. Partial failures count toward that summary. If every track
+fails or the runner throws, the job fails with `INTERNAL_ERROR`. A failed job
 carries an `error`. Use `ProtocolError` and the matching public message from
 `errorMessages` for failures. Keep exceptions and request details private.
 
@@ -66,7 +79,14 @@ increasing positive safe integer IDs per job, match the SSE ID to the JSON ID,
 and replay events after the client's `Last-Event-ID`. Emit exactly one terminal
 event. In particular, ignore the engine's finish notification after cancellation.
 
-## Files
+The response uses `text/event-stream`. Omit `Last-Event-ID` for the full
+history or supply the positive decimal ID of the last event received.
+Malformed and future cursors return `400 INVALID_REQUEST`. Replay continues
+live and ends after the terminal event. Reconnecting with the terminal ID
+returns an empty stream. Disconnecting leaves the job running. Shutdown
+cancels queued and active mock jobs and ends their streams.
+
+## Files (planned)
 
 `GET /v1/jobs/:jobId/files` returns a `FileManifest` containing the job ID
 and a `files` array. Each entry includes a UUID `fileId`, slash-separated
