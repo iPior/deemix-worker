@@ -10,22 +10,31 @@ const formats = {
 
 // Offline integration boundary. The service does not create a Deezer session.
 export function createDeemixRunner(
-	session: Deezer, outputFor: (jobId: string) => string, generate = generateDownloadObject
+	session: Deezer, generate = generateDownloadObject
 ): JobRunner {
-	return async (job, signal, progress) => {
+	return async (job, signal, progress, output) => {
 		const format = formats[job.bitrate];
 		let cancelled = false;
+		let storageError: string | undefined;
 		const listener: Listener = {
 			send(key, data) {
 				if (key === "currentItemCancelled") cancelled = true;
-				if (!cancelled && key === "updateQueue" && typeof data?.progress === "number") progress(data.progress);
+				if (cancelled || signal.aborted || key !== "updateQueue") return;
+				// Downloader catches track errors and forwards only the message, dropping errno.
+				if ((data?.failed || data?.postFailed) && typeof data.error === "string") {
+					storageError ??= /^(ENOSPC|EDQUOT):/.exec(data.error)?.[1];
+				}
+				if (typeof data?.progress === "number") progress(data.progress);
+				if (data?.downloaded === true && typeof data.downloadPath === "string") {
+					output.complete(data.downloadPath);
+				}
 			},
 		};
 		const item = await generate(session, job.url, format, {}, listener);
 		if (signal.aborted || cancelled) return "cancelled";
 		if (Array.isArray(item) || item.type !== "playlist") throw new Error("Expected a single playlist");
 		const settings = structuredClone(DEFAULT_SETTINGS);
-		settings.downloadLocation = outputFor(job.jobId);
+		settings.downloadLocation = output.directory;
 		settings.maxBitrate = format;
 		settings.executeCommand = "";
 		settings.logErrors = false;
@@ -43,6 +52,7 @@ export function createDeemixRunner(
 			signal.removeEventListener("abort", abort);
 		}
 		if (cancelled || item.isCanceled) return "cancelled";
+		if (storageError) throw Object.assign(new Error("Storage exhausted"), { code: storageError });
 
 		// A rejected fallback lookup can drain the engine queue without incrementing
 		// either counter. Every remaining playlist entry is a failure after settlement.

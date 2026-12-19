@@ -3,7 +3,7 @@
 The [protocol package](../packages/protocol/src/index.ts) exports strict Zod
 schemas and inferred TypeScript types. The [worker](../README.md#run-the-worker)
 exposes `GET /health` by default. Setting `WORKER_MOCK_JOBS=true` also enables
-the job and event routes with simulated progress. Transfers are planned.
+the job, event and transfer routes using synthetic files.
 All requests require an
 `Authorization: Bearer <token>` header. Health returns `{"status":"ok"}` on
 success. Authentication failures use `401 UNAUTHORIZED`, oversized requests
@@ -36,8 +36,8 @@ Unknown or evicted jobs return `404 JOB_NOT_FOUND`.
 Each request creates a distinct job, even for identical playlists. One job
 runs at a time in submission order. The process retains up to 100 jobs,
 including queued and active jobs, with all their events. At capacity, the
-oldest terminal job is evicted on submission. If none can be evicted, the
-worker returns `429 RATE_LIMITED`. Restarting clears all jobs and events.
+oldest idle terminal job with no outstanding files is evicted on submission.
+If none can be evicted, the worker returns `429 RATE_LIMITED`. Restarting clears all jobs and events.
 
 `GET /v1/jobs/:jobId` returns a `Job` with the submission fields, a UUID
 `jobId`, UTC `createdAt` and the current `status`. A queued job can start or
@@ -50,9 +50,10 @@ jobs return `409 INVALID_JOB_STATE`.
 
 A completed job includes a `summary` with `successfulTracks` and
 `failedTracks`. Partial failures count toward that summary. If every track
-fails or the runner throws, the job fails with `INTERNAL_ERROR`. A failed job
-carries an `error`. Use `ProtocolError` and the matching public message from
-`errorMessages` for failures. Keep exceptions and request details private.
+fails, the runner throws or a completed file fails validation, the job fails
+with `INTERNAL_ERROR`. Disk or quota exhaustion reports `INSUFFICIENT_STORAGE`.
+A failed job carries an `error`. Use `ProtocolError` and the matching public
+message from `errorMessages` for failures. Keep exceptions and request details private.
 
 ## Events
 
@@ -86,7 +87,7 @@ live and ends after the terminal event. Reconnecting with the terminal ID
 returns an empty stream. Disconnecting leaves the job running. Shutdown
 cancels queued and active mock jobs and ends their streams.
 
-## Files (planned)
+## Files
 
 `GET /v1/jobs/:jobId/files` returns a `FileManifest` containing the job ID
 and a `files` array. Each entry includes a UUID `fileId`, slash-separated
@@ -96,11 +97,39 @@ and a `files` array. Each entry includes a UUID `fileId`, slash-separated
 1. Fetch bytes from `GET /v1/jobs/:jobId/files/:fileId` with optional HTTP Range.
 2. Verify size and checksum, then atomically rename the local partial file.
 3. Send a bodyless `POST /v1/jobs/:jobId/files/:fileId/ack`. Repeated requests
-   should return the same `FileAck` with both IDs and status `acknowledged`.
+   return the same HTTP 200 `FileAck` with both IDs and status `acknowledged`
+   while the job is retained.
 
 The worker must verify file ownership. Both endpoints of the transfer must
 check filesystem containment, including symlinks, before accessing files.
 Treat the relative path as literal text and never URL-decode it.
 
-Job completion ends processing. Files may still be in transit. Keep job data
-until processing is terminal and all files are acknowledged, or until expiry.
+The manifest is available even while queued or running. Each verified file
+appears once and emits one `fileReady` before the terminal event. Replay
+preserves the original ready status. Read the manifest for current status.
+Previously published files remain available after failure or cancellation.
+
+For a ready file, GET returns `200 application/octet-stream`, `Content-Length`
+and `Accept-Ranges: bytes`. A single range such as `bytes=0-999`,
+`bytes=1000-` or `bytes=-500` returns 206 with the selected length and
+`Content-Range: bytes start-end/size`. Ends and suffix lengths clamp to the
+file size. Malformed, multiple or unsatisfiable ranges return
+`416 INVALID_REQUEST` with `Content-Range: bytes */size`. Empty files support
+only full downloads. At the concurrent transfer limit (default three), retry
+after `429 RATE_LIMITED`. On interruption, resume from the local byte count
+and verify the entire reassembled file before acknowledging it.
+
+Malformed IDs, extra query parameters and bodies on these routes return
+`400 INVALID_REQUEST`. Unknown jobs return `404 JOB_NOT_FOUND`. Unknown or
+cross-job file IDs return `404 FILE_NOT_FOUND`, as do download attempts for
+acknowledged, missing or changed files. Acknowledgement immediately updates
+the manifest. Processing and active transfers continue undisturbed.
+
+The worker removes payloads once processing is terminal, all files have been
+acknowledged and all transfers have closed. `DELETE /v1/jobs/:jobId` takes no
+body and removes eligible job metadata, replay and payloads with HTTP 204.
+It returns `409 INVALID_JOB_STATE` while queued, running, transferring or
+awaiting acknowledgements. Terminal jobs, including abandoned payloads,
+expire after `WORKER_FILE_TTL_SECONDS` (default 24 hours). The worker checks
+expiry at least once a minute and defers cleanup until open transfers end.
+Restart loses metadata and leaves any remaining files for manual recovery.

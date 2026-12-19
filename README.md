@@ -12,7 +12,8 @@ progress, and transfer completed files back to the requesting device.
 - `@deemix-worker/protocol`: [Version 1 schemas and types](docs/PROTOCOL.md) for jobs, files, errors and events.
 - `@deemix-worker/worker`: [Fastify worker](#run-the-worker) with authenticated health checks and opt-in simulated jobs.
 
-The worker cannot download files yet. The existing CLI still runs locally.
+The worker transfers synthetic files in mock mode. Live downloads are disabled.
+The existing CLI still runs locally.
 
 See [`docs/PROJECT.md`](docs/PROJECT.md) for the agreed architecture, protocol,
 security requirements, and implementation sequence.
@@ -51,7 +52,10 @@ pnpm --filter @deemix-worker/worker start
 | `WORKER_TOKEN` | Required | Bearer token using letters A-Z or a-z, digits, `-._~+/` and optional trailing `=` padding. No whitespace. |
 | `WORKER_HOST` | `127.0.0.1` | A specific IPv4 or IPv6 interface address. Wildcard addresses are rejected. |
 | `WORKER_PORT` | `6595` | Decimal port from 1 through 65535. |
-| `WORKER_MOCK_JOBS` | Disabled | Only the exact string `true` enables simulated job routes. |
+| `WORKER_MOCK_JOBS` | Disabled | Only the exact string `true` enables simulated jobs and file routes. |
+| `WORKER_DATA_DIR` | System temporary directory | Parent for a new private worker directory. Use a trusted, writable directory. |
+| `WORKER_MAX_TRANSFERS` | `3` | Positive integer limiting concurrent file responses across jobs. |
+| `WORKER_FILE_TTL_SECONDS` | `86400` | Positive integer in seconds from the terminal event until expiry. |
 
 The worker serves plain HTTP. Keep it on loopback or explicitly choose an
 address on a trusted private network. For TLS, put a reverse proxy in front
@@ -82,9 +86,9 @@ the shell where you exported the token.
 WORKER_MOCK_JOBS=true pnpm --filter @deemix-worker/worker start
 ```
 
-Startup logs a mock-mode warning. Each job simulates one successful track
-in about two seconds. There is no account access, network lookup or file
-output. In the health-check shell, reuse the token to submit and watch a job.
+Startup logs a mock-mode warning. Each job produces two deterministic
+512 KiB binary fixtures in about two seconds without account access or a
+network lookup. In the health-check shell, reuse the token to submit and watch a job.
 
 ```bash
 worker_request() {
@@ -95,12 +99,56 @@ job=$(worker_request --json '{"url":"https://deezer.com/playlist/1","bitrate":"3
   node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).jobId')
 worker_request --no-buffer "$jobs/$job/events"
 worker_request "$jobs/$job"
+echo
 ```
 
-Expect `jobQueued`, `jobStarted`, four progress events and `jobFinished`,
-then a `completed` snapshot. To cancel, submit again and run
+Expect `jobQueued`, `jobStarted`, four progress events, two `fileReady` events
+and `jobFinished`, then a `completed` snapshot. To cancel, submit again and run
 `worker_request -X POST "$jobs/$job/cancel"` before it finishes.
 Restart without `WORKER_MOCK_JOBS` to disable the job routes.
+
+### Resume and verify a transfer
+
+In the same shell, fetch the [manifest](docs/PROTOCOL.md#files), download
+each file in two requests, verify its size and SHA-256 and acknowledge it.
+The example uses temporary local files and deletes the job after verification.
+
+```bash
+(
+  set -euo pipefail
+  scratch=$(mktemp -d)
+  trap 'rm -rf "$scratch"' EXIT
+  worker_request "$jobs/$job/files" > "$scratch/manifest"
+  node -e '
+    const manifest = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+    for (const file of manifest.files) console.log(file.fileId, file.size, file.sha256)
+  ' < "$scratch/manifest" > "$scratch/files"
+  while read -r id size sha; do
+    url="$jobs/$job/files/$id"
+    worker_request --range 0-1023 "$url" > "$scratch/$id.part"
+    worker_request --range 1024- "$url" >> "$scratch/$id.part"
+    node -e '
+      const [path, size, sha] = process.argv.slice(1)
+      const bytes = require("node:fs").readFileSync(path)
+      const actual = require("node:crypto").createHash("sha256").update(bytes).digest("hex")
+      if (bytes.length !== Number(size) || actual !== sha) process.exit(1)
+      console.log("Verified", bytes.length, actual)
+    ' "$scratch/$id.part" "$size" "$sha"
+    mv "$scratch/$id.part" "$scratch/$id"
+    worker_request -X POST "$url/ack"
+    echo
+  done < "$scratch/files"
+  worker_request -X DELETE "$jobs/$job"
+)
+```
+
+Once a job ends and all files are acknowledged, the worker removes its payload
+when the last transfer closes. Unacknowledged terminal jobs expire after 24
+hours by default. Job metadata is in memory. A shutdown or crash can leave
+unacknowledged files behind. After stopping the worker, inspect the private
+`deemix-worker-*` directories under the configured parent, recover any needed
+files and remove only confirmed orphan directories. The worker never adopts
+or sweeps directories from previous processes.
 
 ## Upstream
 
