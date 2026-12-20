@@ -24,18 +24,26 @@ function origin(options: Options) {
 	return address.origin;
 }
 
-function parseId(value: string) {
+function parseId(api: WorkerApi, value: string) {
 	const id = JobIdSchema.safeParse(value);
 	check(id.success, "Invalid job ID.");
+	api.checkReference(id.data);
 	return id.data;
 }
 
 export async function main(args: string[], token: string | undefined, signal: AbortSignal) {
 	let code = 0;
 	let progressLine = false;
+
+	// Dynamic status fields are UUIDs or numbers. Match whole fields so a
+	// short numeric token cannot damage unrelated recovery IDs.
+	function redact(text: string) {
+		return text.replace(/[^\s()%]+/g, field => field === token ? "[redacted]" : field);
+	}
+
 	function report(line: string, progress = false) {
 		const live = progress && process.stdout.isTTY;
-		process.stdout.write((progressLine ? "\r\x1b[2K" : "") + line + (live ? "" : "\n"));
+		process.stdout.write((progressLine ? "\r\x1b[2K" : "") + redact(line) + (live ? "" : "\n"));
 		progressLine = Boolean(live);
 	}
 
@@ -67,6 +75,7 @@ export async function main(args: string[], token: string | undefined, signal: Ab
 			const root = prepareOutput(options.output);
 			const job = await api.json("", QueuedJobSchema, { method: "POST", body: JSON.stringify(request.data) });
 			check(job.url === url && job.bitrate === options.bitrate);
+			api.checkReference(job.jobId);
 			report("Job " + job.jobId);
 			code = await follow(api, root, job, report);
 		});
@@ -75,7 +84,7 @@ export async function main(args: string[], token: string | undefined, signal: Ab
 		.requiredOption("--output <directory>", "original local destination")
 		.action(async (value: string, options: Options) => {
 			const api = connect(options);
-			const jobId = parseId(value);
+			const jobId = parseId(api, value);
 			const root = prepareOutput(options.output);
 			report("Job " + jobId);
 			code = await follow(api, root, jobId, report);
@@ -84,7 +93,7 @@ export async function main(args: string[], token: string | undefined, signal: Ab
 	command("cancel <jobId>", "Cancel a queued or running job on the worker")
 		.action(async (value: string, options: Options) => {
 			const api = connect(options);
-			const jobId = parseId(value);
+			const jobId = parseId(api, value);
 			const reply = await api.json(`/${jobId}/cancel`, CancelledJobSchema, { method: "POST" });
 			check(reply.jobId === jobId);
 			report("Cancelled " + jobId);
@@ -96,14 +105,14 @@ export async function main(args: string[], token: string | undefined, signal: Ab
 	} catch (error) {
 		if (progressLine) process.stdout.write("\n");
 		if (signal.aborted) {
-			process.stderr.write("Interrupted. Resume with the job ID if available.\n");
+			process.stderr.write(redact("Interrupted. Resume with the job ID if available.\n"));
 			return 130;
 		}
 		if (error instanceof CommanderError && error.exitCode === 0) return 0;
 		const message = error instanceof CliError ? error.message : error instanceof CommanderError
 			? "Invalid arguments. See deemix-worker --help."
 			: "Operation failed. Check the output directory and worker response.";
-		process.stderr.write(message + "\n");
+		process.stderr.write(redact(message) + "\n");
 		return 1;
 	}
 }

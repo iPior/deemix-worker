@@ -24,6 +24,7 @@ export async function follow(api: WorkerApi, root: string, initial: Job | string
 	async function reconcile(ready?: FileEntry, recheck = false) {
 		const manifest = await api.json(path + "/files", FileManifestSchema);
 		check(manifest.jobId === jobId);
+		for (const file of manifest.files) api.checkReference(file.fileId, file.relativePath);
 		const entries = new Map(manifest.files.map(file => [file.fileId, file]));
 		check(entries.size === manifest.files.length && new Set(manifest.files.map(file => file.relativePath)).size === entries.size);
 		for (const { file } of verified.values()) {
@@ -61,6 +62,7 @@ export async function follow(api: WorkerApi, root: string, initial: Job | string
 				break;
 			}
 			case "fileReady":
+				api.checkReference(event.data.fileId, event.data.relativePath);
 				report(`Ready ${event.data.fileId}`);
 				await reconcile(event.data);
 		}

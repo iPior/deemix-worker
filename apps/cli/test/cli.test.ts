@@ -415,3 +415,49 @@ test("detaches locally on interrupt without cancelling or acknowledging files", 
 	expect(deletes()).toHaveLength(0);
 	expect(log).toContain(jobId);
 });
+
+test.each(["download", "resume", "cancel"])("rejects a bearer used as a job ID on %s", async command => {
+	const argv = command === "download" ? [command, url, ...args]
+		: command === "resume" ? [command, jobId, ...args] : [command, jobId, "--server", server];
+	const result = await run(argv, jobId);
+	expect(log.includes(jobId)).toBe(false);
+	expect(calls.some(request => request.url.includes(jobId))).toBe(false);
+	expect(calls).toHaveLength(command === "download" ? 1 : 0);
+	expect(result).toBe(1);
+});
+
+test.each(["event", "manifest"])("rejects a bearer used as a file ID in the %s", async source => {
+	respond = request => request.url.endsWith("/events")
+		? stream(event(1, "fileReady", file) + event(2, "jobFinished", summary)) : undefined;
+	const argv = source === "event" ? ["download", url, ...args] : ["resume", jobId, ...args];
+	const result = await run(argv, fileId);
+	expect(log.includes(fileId)).toBe(false);
+	expect(log.includes(jobId)).toBe(true);
+	expect(calls.some(request => request.url.includes(fileId))).toBe(false);
+	expect(existsSync(part) || existsSync(final)).toBe(false);
+	expect(result).toBe(1);
+});
+
+test("checks the entire manifest for reflected credentials before writing any files", async () => {
+	const relativePath = `album/${token}.bin`;
+	respond = request => request.url.endsWith("/files")
+		? Response.json({ jobId, files: [file, { ...file, fileId: randomUUID(), relativePath }] }) : undefined;
+	expect(await run()).toBe(1);
+	expect(log.includes(token)).toBe(false);
+	expect(existsSync(join(output, "album")) || existsSync(final)).toBe(false);
+	expect(acknowledged).toBe(false);
+});
+
+test.each([73.5, 1.2e-7])("keeps numeric credentials out of progress output at %s percent", async percent => {
+	respond = request => request.url.endsWith("/events")
+		? stream(event(1, "trackProgress", { percent }) + event(2, "jobFinished", summary)) : undefined;
+	expect(await run(["download", url, ...args], String(percent))).toBe(0);
+	expect(log.includes(String(percent))).toBe(false);
+	expect(log.includes(jobId) && log.includes(fileId)).toBe(true);
+});
+
+test("keeps matching HTTP status values out of error output", async () => {
+	respond = () => new Response(null, { status: 401 });
+	expect(await run(["download", url, ...args], "401")).toBe(1);
+	expect(log.includes("401")).toBe(false);
+});
