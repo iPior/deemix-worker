@@ -6,6 +6,7 @@ import {
 	errorMessages, JobSummarySchema, type CreateJob, type Job, type JobEvent, type JobSummary, type QueuedJob,
 } from "@deemix-worker/protocol";
 import { JobFiles, JobStorage, storageFull, type JobOutput } from "./files.js";
+import { JobStore, type JobRecord } from "./store.js";
 import type { JobRepository } from "./jobs.js";
 
 export type JobRunner = (
@@ -28,99 +29,167 @@ export const mockRunner: JobRunner = async (_job, signal, progress, output) => {
 type Update<T = JobEvent> = T extends JobEvent ? Pick<T, "type" | "data"> : never;
 type Listener = (event: JobEvent) => void;
 
-class JobEvents {
-	readonly history: JobEvent[] = [];
-	private readonly listeners = new Set<Listener>();
-	private ended = false;
+class JobState {
+	readonly files: JobFiles;
+	private readonly listeners = new Map<Listener, () => void>();
+	private closed = false;
+
+	constructor(
+		readonly record: JobRecord,
+		storage: JobStorage,
+		private readonly jobs: JobRepository,
+		private readonly store?: JobStore,
+	) {
+		this.files = new JobFiles(storage, record, directory => this.commit({ directory }));
+	}
+
+	get history() {
+		return this.record.history;
+	}
 
 	// Replay and subscribe in one synchronous turn. IDs start at one.
 	subscribe(after: number, send: Listener, close: () => void) {
 		for (const event of this.history.slice(after)) send(event);
-		if (this.ended) {
+		if (this.closed || this.record.terminalOrder) {
 			close();
 			return;
 		}
-		const listener = (event: JobEvent) => {
-			send(event);
-			if (this.ended) close();
-		};
-		this.listeners.add(listener);
-		return () => this.listeners.delete(listener);
+		this.listeners.set(send, close);
+		return () => this.listeners.delete(send);
 	}
 
-	publish(jobId: string, update: Update) {
-		if (this.ended) return;
+	close() {
+		this.closed = true;
+		for (const close of this.listeners.values()) close();
+		this.listeners.clear();
+	}
+
+	commit(patch: Partial<JobRecord>) {
+		this.store?.save({ ...this.record, ...patch });
+		Object.assign(this.record, patch);
+		if (patch.job) this.jobs.save(patch.job);
+	}
+
+	publish(update: Update, patch: Partial<JobRecord> = {}) {
 		const event: JobEvent = {
-			version: 1, id: this.history.length + 1, jobId, timestamp: new Date().toISOString(), ...update,
+			version: 1, id: this.history.length + 1, jobId: this.record.job.jobId, timestamp: new Date().toISOString(), ...update,
 		};
-		this.history.push(event);
-		this.ended = ["jobFinished", "jobFailed", "jobCancelled"].includes(event.type);
-		for (const listener of this.listeners) listener(event);
-		if (this.ended) this.listeners.clear();
+		this.commit({ ...patch, history: [...this.history, event] });
+		for (const listener of this.listeners.keys()) listener(event);
+		if (this.record.terminalOrder) this.close();
 	}
 }
 
 export class JobQueue {
 	private readonly pending: QueuedJob[] = [];
 	private readonly terminal = new Map<string, number>();
-	private readonly files = new Map<string, JobFiles>();
 	private readonly storage: JobStorage;
+	private readonly store?: JobStore;
 	private readonly sweep: NodeJS.Timeout;
-	private readonly streams = new Map<string, JobEvents>();
+	private readonly states = new Map<string, JobState>();
 	private active?: { jobId: string; controller: AbortController; done: Promise<Job> };
 	private stopped = false;
+	private terminalOrder = 0;
 
 	constructor(
 		private readonly jobs: JobRepository, private readonly runner: JobRunner,
-		dataDir?: string, private readonly ttlSeconds = 86400,
+		dataDir?: string, private readonly ttlSeconds = 86400, autoStart = true,
 	) {
-		this.storage = new JobStorage(dataDir);
+		if (dataDir !== undefined) this.store = new JobStore(dataDir);
+		try {
+			this.storage = new JobStorage(this.store?.root);
+			this.restore(this.store?.load() ?? []);
+		} catch (error) {
+			this.store?.close();
+			throw error;
+		}
 		this.sweep = setInterval(() => {
 			for (const id of this.terminal.keys()) this.cleanup(id);
 		}, Math.min(ttlSeconds * 1000, 60_000)).unref();
+		if (autoStart) this.advance();
+	}
+
+	private restore(records: JobRecord[]) {
+		let interrupted: QueuedJob | undefined;
+		for (const record of records) {
+			const { job } = record;
+			this.jobs.save(job);
+			this.states.set(job.jobId, new JobState(record, this.storage, this.jobs, this.store));
+			if (job.status === "queued") this.pending.push(job);
+			if (job.status === "running") interrupted = { ...job, status: "queued" };
+		}
+		const terminal = records.filter(record => record.terminalOrder)
+			.sort((a, b) => a.terminalOrder! - b.terminalOrder!);
+		for (const record of terminal) {
+			this.terminalOrder = record.terminalOrder!;
+			this.terminal.set(record.job.jobId, Date.parse(record.history.at(-1)!.timestamp));
+			this.cleanup(record.job.jobId);
+		}
+		if (interrupted) this.finish(interrupted);
 	}
 
 	output(jobId: string) {
-		return this.files.get(jobId);
+		return this.states.get(jobId)?.files;
+	}
+
+	acknowledge(jobId: string, fileId: string) {
+		const state = this.states.get(jobId)!;
+		const file = state.files.get(fileId);
+		if (!file) return false;
+		if (file.entry.status === "ready") {
+			const files = state.record.files.map(item => item === file
+				? { ...item, entry: { ...item.entry, status: "acknowledged" as const } } : item);
+			state.commit({ files });
+		}
+		this.cleanup(jobId);
+		return true;
 	}
 
 	// All decisions about expiry, eviction and removal are synchronous with reader reservations.
 	cleanup(jobId: string, remove = false) {
 		const ended = this.terminal.get(jobId);
-		const files = this.files.get(jobId);
-		if (ended === undefined || !files || files.readers) return false;
-		const expired = Date.now() - ended >= this.ttlSeconds * 1000;
-		if (!expired && !files.allAcknowledged) return false;
-		if (!files.removePayload()) return false;
-		if (remove || expired) {
-			this.terminal.delete(jobId);
-			this.streams.delete(jobId);
-			this.files.delete(jobId);
-			this.jobs.delete(jobId);
+		const state = this.states.get(jobId);
+		if (ended === undefined || !state || state.files.readers) return false;
+		const expired = state.record.deleting || Date.now() - ended >= this.ttlSeconds * 1000;
+		if (!expired && !state.files.allAcknowledged) return false;
+		try {
+			// Persist expiry before unlinking any unacknowledged bytes. A committed
+			// final ack already supplies the retry intent for ordinary cleanup.
+			if (expired && !state.record.deleting) state.commit({ deleting: true });
+			if (!state.files.removePayload()) return false;
+			if (remove || expired) {
+				this.store?.delete(jobId);
+				this.jobs.delete(jobId);
+				this.terminal.delete(jobId);
+				this.states.delete(jobId);
+			} else if (state.record.directory) {
+				state.commit({ directory: undefined });
+			}
+			return true;
+		} catch {
+			// Leave metadata in place for the next sweep or startup.
+			return false;
 		}
-		return true;
 	}
 
 	submit(request: CreateJob) {
 		if (this.stopped) return;
-		if (this.streams.size >= 100) {
+		if (this.states.size >= 100) {
 			if (![...this.terminal.keys()].some(id => this.cleanup(id, true))) return;
 		}
 		const job: QueuedJob = {
 			...request, jobId: randomUUID(), createdAt: new Date().toISOString(), status: "queued",
 		};
-		const events = new JobEvents();
-		this.streams.set(job.jobId, events);
-		this.files.set(job.jobId, new JobFiles(this.storage, job.jobId));
-		this.jobs.save(job);
-		events.publish(job.jobId, { type: "jobQueued", data: {} });
+		const state = new JobState({ job, history: [], files: [] }, this.storage, this.jobs, this.store);
+		state.publish({ type: "jobQueued", data: {} }, { job });
+		this.states.set(job.jobId, state);
 		this.pending.push(job);
 		this.advance();
 		return job;
 	}
 
 	events(jobId: string) {
-		return this.streams.get(jobId);
+		return this.states.get(jobId);
 	}
 
 	cancel(jobId: string) {
@@ -130,38 +199,53 @@ export class JobQueue {
 		}
 		const index = this.pending.findIndex(job => job.jobId === jobId);
 		if (index < 0) return this.jobs.get(jobId);
-		const [job] = this.pending.splice(index, 1);
-		return this.finish(job!, "cancelled");
+		const result = this.finish(this.pending[index]!, "cancelled");
+		this.pending.splice(index, 1);
+		return result;
 	}
 
-	async stop() {
+	async stop(transfersDrained?: Promise<void>) {
 		this.stopped = true;
 		clearInterval(this.sweep);
-		for (const job of this.pending.splice(0)) this.finish(job, "cancelled");
-		this.active?.controller.abort();
-		await this.active?.done;
-		this.storage.close();
+		if (!this.store) {
+			for (const job of this.pending.splice(0)) this.finish(job, "cancelled");
+		}
+		this.active?.controller.abort(this.store ? "shutdown" : undefined);
+		try {
+			await this.active?.done;
+		} finally {
+			for (const state of this.states.values()) state.close();
+			await transfersDrained;
+			this.storage.close();
+			this.store?.close();
+		}
 	}
 
-	private advance() {
+	advance() {
 		if (this.stopped || this.active) return;
 		const job = this.pending.shift();
 		if (!job) return;
 		const controller = new AbortController();
-		const done = this.run(job, controller.signal).finally(() => {
+		const done = this.run(job, controller.signal);
+		this.active = { jobId: job.jobId, controller, done };
+		void done.then(() => {
 			this.active = undefined;
 			this.advance();
+		}, () => {
+			// A failed start or terminal commit leaves the last durable snapshot
+			// authoritative. Do not run another job until recovery.
+			this.stopped = true;
+			this.active = undefined;
+			for (const state of this.states.values()) state.close();
 		});
-		this.active = { jobId: job.jobId, controller, done };
 	}
 
 	private async run(job: QueuedJob, signal: AbortSignal) {
-		const events = this.streams.get(job.jobId)!;
-		this.jobs.save({ ...job, status: "running" });
-		events.publish(job.jobId, { type: "jobStarted", data: {} });
+		const state = this.states.get(job.jobId)!;
+		state.publish({ type: "jobStarted", data: {} }, { job: { ...job, status: "running" } });
 		let last = -1;
 		let result: JobSummary | "cancelled" | undefined;
-		const files = this.files.get(job.jobId)!;
+		const files = state.files;
 		let accepting = true;
 		let pending = Promise.resolve();
 		let failed = false;
@@ -180,8 +264,10 @@ export class JobQueue {
 				// Deemix listeners are synchronous. Drain completed tracks in order before finishing.
 				pending = pending.then(async () => {
 					if (signal.aborted) return;
-					const entry = await files.register(path, signal);
-					if (entry) events.publish(job.jobId, { type: "fileReady", data: entry });
+					const file = await files.register(path, signal);
+					if (file && !signal.aborted) {
+						state.publish({ type: "fileReady", data: file.entry }, { files: [...state.record.files, file] });
+					}
 				}).catch(recordFailure);
 			},
 		};
@@ -189,13 +275,14 @@ export class JobQueue {
 			result = await this.runner(job, signal, percent => {
 				if (!accepting || signal.aborted || !Number.isFinite(percent) || percent < 0 || percent > 100 || percent <= last) return;
 				last = percent;
-				events.publish(job.jobId, { type: "trackProgress", data: { percent } });
+				state.publish({ type: "trackProgress", data: { percent } });
 			}, output);
 		} catch (error) {
 			recordFailure(error);
 		}
 		accepting = false;
 		await pending;
+		if (signal.reason === "shutdown") return this.finish(job);
 		if (signal.aborted || result === "cancelled") return this.finish(job, "cancelled");
 		return this.finish(job, failed ? undefined : result, full);
 	}
@@ -218,10 +305,10 @@ export class JobQueue {
 				event = { type: "jobFailed", data: error };
 			}
 		}
-		this.jobs.save(snapshot);
-		this.terminal.set(job.jobId, Date.now());
+		const state = this.states.get(job.jobId)!;
+		state.publish(event, { job: snapshot, terminalOrder: ++this.terminalOrder });
+		this.terminal.set(job.jobId, Date.parse(state.history.at(-1)!.timestamp));
 		this.cleanup(job.jobId);
-		this.streams.get(job.jobId)!.publish(job.jobId, event);
 		return snapshot;
 	}
 }

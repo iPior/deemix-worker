@@ -104,11 +104,14 @@ export function buildApp({
 
 	app.get("/health", () => ({ status: "ok" }));
 	if (runner) {
-		const queue = new JobQueue(jobs, runner, dataDir, ttlSeconds);
+		const queue = new JobQueue(jobs, runner, dataDir, ttlSeconds, false);
+		// Don't consume queued jobs if the port can't bind. Injected requests
+		// exercise the same path without starting an HTTP listener.
+		app.addHook("onListen", async () => queue.advance());
+		app.addHook("onRequest", async () => queue.advance());
 		const transfers = new Transfers(maxTransfers);
 		app.addHook("preClose", async () => {
-			await transfers.stop();
-			await queue.stop();
+			await queue.stop(transfers.stop());
 		});
 
 		app.get("/v1/jobs/:jobId/files", (request, reply) => {
@@ -144,10 +147,7 @@ export function buildApp({
 			const { jobId, fileId } = params.data;
 			const files = queue.output(jobId);
 			if (!files) return reply.code(404).send(publicError("JOB_NOT_FOUND"));
-			const file = files.get(fileId);
-			if (!file) return reply.code(404).send(publicError("FILE_NOT_FOUND"));
-			file.entry.status = "acknowledged";
-			queue.cleanup(jobId);
+			if (!queue.acknowledge(jobId, fileId)) return reply.code(404).send(publicError("FILE_NOT_FOUND"));
 			return { jobId, fileId, status: "acknowledged" };
 		});
 

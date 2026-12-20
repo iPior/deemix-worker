@@ -37,7 +37,7 @@ Each request creates a distinct job, even for identical playlists. One job
 runs at a time in submission order. The process retains up to 100 jobs,
 including queued and active jobs, with all their events. At capacity, the
 oldest idle terminal job with no outstanding files is evicted on submission.
-If none can be evicted, the worker returns `429 RATE_LIMITED`. Restarting clears all jobs and events.
+If none can be evicted, the worker returns `429 RATE_LIMITED`.
 
 `GET /v1/jobs/:jobId` returns a `Job` with the submission fields, a UUID
 `jobId`, UTC `createdAt` and the current `status`. A queued job can start or
@@ -54,6 +54,20 @@ fails, the runner throws or a completed file fails validation, the job fails
 with `INTERNAL_ERROR`. Disk or quota exhaustion reports `INSUFFICIENT_STORAGE`.
 A failed job carries an `error`. Use `ProtocolError` and the matching public
 message from `errorMessages` for failures. Keep exceptions and request details private.
+
+## Recovery
+
+With [durable storage](../README.md#keep-jobs-across-restarts), the worker
+commits a job snapshot and its event before publishing the change. After a
+shutdown or crash, queued jobs resume in submission order. Interrupted running
+jobs fail once with `INTERNAL_ERROR` and retain published files. They are
+never retried automatically. Explicit cancellations and other terminal
+snapshots stay terminal. A client can reconnect to the same job and resume
+transfers using the same IDs. A broken connection during submission leaves
+the outcome unknown. Repeating the request creates another job.
+
+With no configured data directory, shutdown cancels queued and running jobs,
+and restart clears all job state.
 
 ## Events
 
@@ -84,8 +98,9 @@ The response uses `text/event-stream`. Omit `Last-Event-ID` for the full
 history or supply the positive decimal ID of the last event received.
 Malformed and future cursors return `400 INVALID_REQUEST`. Replay continues
 live and ends after the terminal event. Reconnecting with the terminal ID
-returns an empty stream. Disconnecting leaves the job running. Shutdown
-cancels queued and active mock jobs and ends their streams.
+returns an empty stream. Disconnecting leaves the job running. A shutdown can
+close a durable queue stream without a terminal event. Reconnect using the
+last received ID. Retained events keep their original IDs and timestamps.
 
 ## Files
 
@@ -133,4 +148,9 @@ It returns `409 INVALID_JOB_STATE` while queued, running, transferring or
 awaiting acknowledgements. Terminal jobs, including abandoned payloads,
 expire after `WORKER_FILE_TTL_SECONDS` (default 24 hours). The worker checks
 expiry at least once a minute and defers cleanup until open transfers end.
-Restart loses metadata and leaves any remaining files for manual recovery.
+In durable mode, the terminal timestamp includes downtime in the expiry
+calculation. On startup the worker retries interrupted cleanup. It verifies
+directory and file identities and checks the full SHA-256 before serving the
+first request for a restored file, including a range. Acknowledgements
+persist independently of payload removal. Replay always retains the original
+`fileReady` event.

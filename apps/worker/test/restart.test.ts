@@ -1,0 +1,314 @@
+import { randomUUID } from "node:crypto";
+import {
+	existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync,
+	statSync, symlinkSync, unlinkSync, writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync, StatementSync } from "node:sqlite";
+import { expect, onTestFinished, test, vi } from "vitest";
+import { buildApp } from "../src/app.js";
+import type { JobRunner } from "../src/queue.js";
+
+const token = randomUUID();
+const headers = { authorization: "Bearer " + token };
+const payload = { url: "https://deezer.com/playlist/12", bitrate: "320" };
+const success = { successfulTracks: 1, failedTracks: 0 };
+const hold: JobRunner = async (_job, signal) => {
+	await new Promise(resolve => signal.addEventListener("abort", resolve));
+	return "cancelled";
+};
+
+function fixture(ttlSeconds?: number) {
+	const dataDir = mkdtempSync(join(tmpdir(), "restart-"));
+	const root = join(dataDir, "deemix-worker");
+	const db = join(root, "jobs.sqlite");
+	const apps = new Set<ReturnType<typeof buildApp>>();
+	onTestFinished(async () => {
+		vi.restoreAllMocks();
+		vi.useRealTimers();
+		for (const app of apps) await app.close();
+		rmSync(dataDir, { recursive: true, force: true });
+	});
+	function start(runner?: JobRunner) {
+		const app = buildApp({ token, dataDir, runner, ttlSeconds, logStream: { write() {} } });
+		apps.add(app);
+		const request = (path: string, method: "GET" | "POST" | "DELETE" = "GET", extra = {}) =>
+			app.inject({ method, url: "/v1/jobs" + path, headers: { ...headers, ...extra } });
+		const submit = (remoteAddress = "127.0.0.1") =>
+			app.inject({ method: "POST", url: "/v1/jobs", headers, payload, remoteAddress });
+		async function create() {
+			const response = await submit();
+			expect(response.statusCode).toBe(202);
+			return "/" + response.json().jobId;
+		}
+		return { request, submit, create, close: () => app.close() };
+	}
+	return { dataDir, root, db, start };
+}
+
+function produce(path: (value: string) => void = () => {}): JobRunner {
+	return async (_job, _signal, _progress, files) => {
+		const name = join(files.directory, "track");
+		writeFileSync(name, "fixture");
+		path(name);
+		files.complete(name);
+		return success;
+	};
+}
+
+test("opens private exclusive storage only for enabled jobs and keeps credentials out of SQLite", async () => {
+	const { start, root, db } = fixture();
+	await start().close();
+	expect(existsSync(root)).toBe(false);
+	const worker = start(hold);
+	await worker.create();
+	expect(() => start(hold)).toThrow();
+	await worker.close();
+	for (const path of [root, db]) expect(statSync(path).mode & 0o077).toBe(0);
+	expect(readFileSync(db).includes(Buffer.from(token))).toBe(false);
+	await start(hold).close();
+});
+
+test.each(["missing", "empty", "corrupt", "future", "linked", "bad row", "bad root"])(
+	"refuses %s storage without silently resetting it", async kind => {
+		const { start, db, root } = fixture();
+		const worker = start(hold);
+		await worker.create();
+		await worker.close();
+		expect(existsSync(db)).toBe(true);
+		if (kind === "missing") unlinkSync(db);
+		if (kind === "empty") writeFileSync(db, "");
+		if (kind === "corrupt") writeFileSync(db, "invalid");
+		if (kind === "linked") linkSync(db, db + "-link");
+		if (kind === "future" || kind === "bad row") {
+			const connection = new DatabaseSync(db);
+			connection.exec(kind === "future" ? "PRAGMA user_version=99" : "UPDATE jobs SET state='{}'");
+			connection.close();
+		}
+		if (kind === "bad root") {
+			renameSync(root, root + "-old");
+			symlinkSync(root + "-old", root);
+		}
+		const before = existsSync(db) && readFileSync(db);
+		expect(() => start(hold)).toThrow();
+		expect(existsSync(db) && readFileSync(db)).toEqual(before);
+	}
+);
+
+test("closes queued streams, preserves cancellation and resumes FIFO once across repeated restarts", async () => {
+	const { start } = fixture();
+	const a = start(hold);
+	const running = await a.create();
+	const queued = await a.create();
+	const cancelled = await a.create();
+	const last = await a.create();
+	await a.request(cancelled + "/cancel", "POST");
+	const stream = a.request(queued + "/events").then(response => response.body);
+	await new Promise(resolve => setImmediate(resolve));
+	await a.close();
+	expect(await stream).not.toContain("jobCancelled");
+	const calls: string[] = [];
+	const b = start(async job => {
+		calls.push("/" + job.jobId);
+		return success;
+	});
+	expect((await b.request(last + "/events")).body).toContain("jobFinished");
+	expect(calls).toEqual([queued, last]);
+	expect((await b.request(running)).json()).toMatchObject({ status: "failed", error: { code: "INTERNAL_ERROR" } });
+	expect((await b.request(cancelled)).json().status).toBe("cancelled");
+	const history = (await b.request(running + "/events")).body;
+	expect(history.match(/jobFailed/g)).toHaveLength(1);
+	await b.close();
+	const c = start(hold);
+	expect((await c.request(running + "/events")).body).toBe(history);
+	expect((await c.request(running + "/events", "GET", { "last-event-id": "2" })).body)
+		.toBe(history.slice(history.indexOf("id: 3")));
+});
+
+test("retains ranges, acknowledgement and original ready events after interrupted cleanup", async () => {
+	const { start } = fixture();
+	let path!: string;
+	const a = start(produce(name => { path = name; }));
+	const id = await a.create();
+	const history = (await a.request(id + "/events")).body;
+	const manifest = (await a.request(id + "/files")).json();
+	const file = id + "/files/" + manifest.files[0].fileId;
+	await a.close();
+	const b = start(hold);
+	expect((await b.request(id + "/files")).json()).toEqual(manifest);
+	expect((await b.request(file, "GET", { range: "bytes=1-3" })).body).toBe("ixt");
+	expect((await b.request(id, "DELETE")).statusCode).toBe(409);
+	const directory = join(path, "..");
+	const moved = directory + "-aside";
+	renameSync(directory, moved);
+	mkdirSync(directory);
+	const ack = await b.request(file + "/ack", "POST");
+	expect(ack.statusCode).toBe(200);
+	expect((await b.request(id, "DELETE")).statusCode).toBe(409);
+	await b.close();
+	rmSync(directory, { recursive: true });
+	renameSync(moved, directory);
+	const c = start(hold);
+	expect((await c.request(id + "/events")).body).toBe(history);
+	expect((await c.request(id + "/files")).json().files[0].status).toBe("acknowledged");
+	expect((await c.request(file + "/ack", "POST")).json()).toEqual(ack.json());
+	expect(existsSync(path)).toBe(false);
+	expect((await c.request(id, "DELETE")).statusCode).toBe(204);
+	await c.close();
+	expect((await start(hold).request(id)).statusCode).toBe(404);
+});
+
+test.each(["missing", "same bytes", "overwrite", "symlink", "hard link", "directory"])(
+	"rejects %s substitution on restart and preserves foreign data", async kind => {
+		const { start, dataDir } = fixture();
+		let path!: string;
+		const a = start(produce(name => { path = name; }));
+		const id = await a.create();
+		await a.request(id + "/events");
+		const file = id + "/files/" + (await a.request(id + "/files")).json().files[0].fileId;
+		await a.close();
+		const foreign = join(dataDir, "foreign");
+		writeFileSync(foreign, "private");
+		if (kind === "missing" || kind === "same bytes" || kind === "symlink") unlinkSync(path);
+		if (kind === "same bytes") writeFileSync(path, "fixture");
+		if (kind === "overwrite") writeFileSync(path, "changed");
+		if (kind === "symlink") symlinkSync(foreign, path);
+		if (kind === "hard link") linkSync(path, foreign + "-link");
+		if (kind === "directory") {
+			const dir = join(path, "..");
+			renameSync(dir, dir + "-old");
+			mkdirSync(dir);
+			writeFileSync(path, "foreign");
+		}
+		const b = start(hold);
+		expect((await b.request(file)).json().code).toBe("FILE_NOT_FOUND");
+		await b.request(file + "/ack", "POST");
+		if (kind === "directory") {
+			expect((await b.request(id, "DELETE")).statusCode).toBe(409);
+			expect(readFileSync(path, "utf8")).toBe("foreign");
+		}
+		expect(readFileSync(foreign, "utf8")).toBe("private");
+	}
+);
+
+test("counts downtime toward expiry and never sweeps unrelated roots", async () => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	const { start, dataDir } = fixture(10);
+	const old = join(dataDir, "deemix-worker-old");
+	mkdirSync(old);
+	let path!: string;
+	const a = start(produce(value => { path = value; }));
+	const id = await a.create();
+	await a.request(id + "/events");
+	await a.close();
+	vi.setSystemTime(Date.now() + 9000);
+	const b = start(hold);
+	expect((await b.request(id)).statusCode).toBe(200);
+	await b.close();
+	vi.setSystemTime(Date.now() + 1000);
+	const c = start(hold);
+	expect((await c.request(id)).statusCode).toBe(404);
+	expect(existsSync(path)).toBe(false);
+	expect(existsSync(old)).toBe(true);
+});
+
+test("rolls back failed submissions and acknowledgements without leaking errors or losing bytes", async () => {
+	const { start } = fixture();
+	const a = start(produce());
+	const fail = () => { throw new Error("private"); };
+	const write = vi.spyOn(StatementSync.prototype, "run");
+	write.mockImplementationOnce(fail);
+	expect((await a.submit()).statusCode).toBe(500);
+	const id = await a.create();
+	await a.request(id + "/events");
+	const file = id + "/files/" + (await a.request(id + "/files")).json().files[0].fileId;
+	write.mockImplementationOnce(fail);
+	const response = await a.request(file + "/ack", "POST");
+	expect(response.statusCode).toBe(500);
+	expect(response.body).not.toContain("private");
+	expect((await a.request(file)).body).toBe("fixture");
+	await a.close();
+	expect((await start(hold).request(file)).body).toBe("fixture");
+});
+
+test("restores capacity and termination order even with equal timestamps", async () => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	const { start } = fixture();
+	const a = start(hold);
+	const first = await a.create();
+	const second = await a.create();
+	const third = await a.create();
+	for (let i = 0; i < 97; i++) expect((await a.submit("192.0.2." + (i + 1))).statusCode).toBe(202);
+	await a.request(third + "/cancel", "POST");
+	await a.request(second + "/cancel", "POST");
+	await a.close();
+	const b = start(hold);
+	await b.create();
+	expect((await b.request(third)).statusCode).toBe(404);
+	expect((await b.request(second)).json().status).toBe("cancelled");
+	expect((await b.request(first)).json().status).toBe("failed");
+});
+
+test("ends SSE at the last commit when terminal writes fail and recovers once", async () => {
+	const { start } = fixture();
+	const a = start(async () => {
+		vi.spyOn(StatementSync.prototype, "run").mockImplementationOnce(() => { throw new Error("private"); });
+		return success;
+	});
+	const id = await a.create();
+	const history = (await a.request(id + "/events")).body;
+	expect(history).toContain("jobStarted");
+	expect(history).not.toContain("jobFinished");
+	expect((await a.request(id)).json().status).toBe("running");
+	await a.close();
+	const b = start(hold);
+	expect((await b.request(id + "/events")).body.match(/jobFailed/g)).toHaveLength(1);
+});
+
+test("keeps a running cancellation terminal with its published file and retries interrupted ack cleanup", async () => {
+	const { start } = fixture();
+	let path!: string;
+	const a = start(async (...args) => {
+		await produce(value => { path = value; })(...args);
+		return hold(...args);
+	});
+	const id = await a.create();
+	const manifest = async () => (await a.request(id + "/files")).json().files;
+	await vi.waitFor(async () => expect(await manifest()).toHaveLength(1));
+	const file = id + "/files/" + (await manifest())[0].fileId;
+	expect((await a.request(id + "/cancel", "POST")).json().status).toBe("cancelled");
+	await a.close();
+	const b = start(hold);
+	expect((await b.request(file)).body).toBe("fixture");
+	const run = StatementSync.prototype.run;
+	const writes = vi.spyOn(StatementSync.prototype, "run").mockImplementationOnce(run)
+		.mockImplementationOnce(() => { throw new Error("interrupted after unlink"); });
+	expect((await b.request(file + "/ack", "POST")).statusCode).toBe(200);
+	await vi.waitFor(() => expect(existsSync(path)).toBe(false));
+	expect(writes).toHaveBeenCalledTimes(2);
+	await b.close();
+	const c = start(hold);
+	expect((await c.request(id)).json().status).toBe("cancelled");
+	expect((await c.request(file + "/ack", "POST")).statusCode).toBe(200);
+	expect((await c.request(id, "DELETE")).statusCode).toBe(204);
+});
+
+test("never publishes an uncommitted file or consumes its event ID", async () => {
+	const { start } = fixture();
+	const a = start(async (...args) => {
+		await produce()(...args);
+		vi.spyOn(StatementSync.prototype, "run").mockImplementationOnce(() => { throw new Error("write failed"); });
+		return success;
+	});
+	const id = await a.create();
+	const history = (await a.request(id + "/events")).body;
+	expect(history).not.toContain("fileReady");
+	expect(history).toContain("jobFailed");
+	expect(history).toContain("id: 3\n");
+	expect((await a.request(id + "/files")).json().files).toEqual([]);
+	await a.close();
+	const b = start(hold);
+	expect((await b.request(id + "/events")).body).toBe(history);
+	expect((await b.request(id + "/files")).json().files).toEqual([]);
+});

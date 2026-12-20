@@ -78,7 +78,7 @@ pnpm --filter @deemix-worker/worker start
 | `WORKER_HOST` | `127.0.0.1` | A specific IPv4 or IPv6 interface address. Wildcard addresses are rejected. |
 | `WORKER_PORT` | `6595` | Decimal port from 1 through 65535. |
 | `WORKER_MOCK_JOBS` | Disabled | Only the exact string `true` enables simulated jobs and file routes. |
-| `WORKER_DATA_DIR` | System temporary directory | Parent for a new private worker directory. Use a trusted, writable directory. |
+| `WORKER_DATA_DIR` | Unset (ephemeral) | Set a trusted, writable local directory to [retain mock jobs](#keep-jobs-across-restarts). |
 | `WORKER_MAX_TRANSFERS` | `3` | Positive integer limiting concurrent file responses across jobs. |
 | `WORKER_FILE_TTL_SECONDS` | `86400` | Positive integer in seconds from the terminal event until expiry. |
 
@@ -97,8 +97,8 @@ printf 'Authorization: Bearer %s\n' "$WORKER_TOKEN" | curl --fail --silent --sho
 ```
 
 Expect HTTP 200 and `{"status":"ok"}`. Missing or incorrect credentials
-return 401. Stop with Ctrl+C or SIGTERM. The in-memory job repository
-starts empty and loses all state on shutdown. Run the offline worker tests
+return 401. Stop with Ctrl+C or SIGTERM. Health-only mode leaves
+job storage untouched. Run the offline worker tests
 after building with `pnpm --filter @deemix-worker/worker test`.
 
 ### Try a simulated job
@@ -169,11 +169,44 @@ The example uses temporary local files and deletes the job after verification.
 
 Once a job ends and all files are acknowledged, the worker removes its payload
 when the last transfer closes. Unacknowledged terminal jobs expire after 24
-hours by default. Job metadata is in memory. A shutdown or crash can leave
-unacknowledged files behind. After stopping the worker, inspect the private
-`deemix-worker-*` directories under the configured parent, recover any needed
-files and remove only confirmed orphan directories. The worker never adopts
-or sweeps directories from previous processes.
+hours by default. Without `WORKER_DATA_DIR`, jobs live only in memory and
+shutdown or a crash can leave files in temporary `deemix-worker-*`
+directories. These and older releases' directories are never imported or
+swept. After stopping the worker, recover any needed files and remove only
+confirmed orphan directories.
+
+### Keep jobs across restarts
+
+For durable mock jobs, stop the worker and run the following in the shell
+where you exported the token. Keep the same absolute path on each restart.
+
+```bash
+export WORKER_DATA_DIR="$HOME/.local/share/deemix"
+WORKER_MOCK_JOBS=true pnpm --filter @deemix-worker/worker start
+```
+
+The worker creates a private `deemix-worker/` subdirectory containing
+`jobs.sqlite`, SQLite journal data and job directories. Use one worker on a
+trusted local filesystem with Unix permissions, stable file identities
+and SQLite locking. Keep other programs out of that directory. Protect the
+database and backups as they include playlist URLs, filenames and job
+history. The worker token comes from the environment on every start.
+
+Queued jobs start in order after a restart. A job interrupted while running
+fails once with `INTERNAL_ERROR`. Its published files remain available.
+Use [CLI resume](apps/cli/README.md#resume-or-cancel) with the same job ID
+and output directory to collect them. Submit a new job to run it again.
+The 100-job limit and terminal expiry still apply, including time offline.
+
+If startup fails, stop other workers and check storage access, permissions
+and available space. Preserve the whole directory, including any journal,
+before repair or rollback. The worker refuses incompatible or damaged
+stores. If a write prevents starting or finishing a job, the queue pauses
+and streams close. Fix storage and restart to recover the last commit.
+For rollback, run the older binary with separate storage. Older versions
+cannot read retained jobs, and rollback cannot restore removed bytes.
+Keep the original files in place for a later upgrade. Copies can have
+different filesystem identities and fail transfer checks.
 
 ## Upstream
 
