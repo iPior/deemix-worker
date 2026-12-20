@@ -1,0 +1,21 @@
+{
+	"name": "@deemix-worker/cli",
+	"version": "0.1.0",
+	"private": true,
+	"license": "GPL-3.0-only",
+	"type": "module",
+	"bin": {
+		"deemix-worker": "bin/deemix-worker.js"
+	},
+	"scripts": {
+		"build": "tsc --project tsconfig.build.json",
+		"start": "node bin/deemix-worker.js",
+		"test": "vitest run",
+		"lint": "eslint .",
+		"type-check": "tsc --noEmit"
+	},
+	"dependencies": {
+		"@deemix-worker/protocol": "workspace:*",
+		"commander": "^12.1.0"
+	}
+}

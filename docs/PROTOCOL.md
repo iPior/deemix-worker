@@ -95,7 +95,8 @@ and a `files` array. Each entry includes a UUID `fileId`, slash-separated
 (`ready` or `acknowledged`).
 
 1. Fetch bytes from `GET /v1/jobs/:jobId/files/:fileId` with optional HTTP Range.
-2. Verify size and checksum, then atomically rename the local partial file.
+2. Verify size and checksum, then publish the local file atomically. The
+   [remote CLI](../apps/cli/README.md) uses a no-clobber hard link.
 3. Send a bodyless `POST /v1/jobs/:jobId/files/:fileId/ack`. Repeated requests
    return the same HTTP 200 `FileAck` with both IDs and status `acknowledged`
    while the job is retained.
