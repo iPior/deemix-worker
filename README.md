@@ -1,19 +1,20 @@
 # deemix-worker
 
-A work-in-progress remote Deemix worker and command-line client. The worker will
-run on a home server, accept download jobs from authenticated clients, stream
-progress, and transfer completed files back to the requesting device.
+A remote Deemix worker and command-line client. Run the authenticated worker
+on a home server and use the client to submit a playlist, watch progress and
+receive verified files on your device.
 
 ## Current packages
 
 - `deezer-sdk`: Deezer API and session integration.
 - `deemix`: Downloading, decryption, metadata, and file organization.
-- `deemix-cli`: Existing local CLI retained as the scaffold for the remote client.
+- `@deemix-worker/cli`: [Remote client](#run-the-remote-cli) with the `deemix-worker` command.
+- `deemix-cli`: [Original local client](packages/local-cli/README.md) with the `deemix` command.
 - `@deemix-worker/protocol`: [Version 1 schemas and types](docs/PROTOCOL.md) for jobs, files, errors and events.
 - `@deemix-worker/worker`: [Fastify worker](#run-the-worker) with authenticated health checks and opt-in simulated jobs.
 
 The worker transfers synthetic files in mock mode. Live downloads are disabled.
-The existing CLI still runs locally.
+Use only content you are authorized to access.
 
 See [`docs/PROJECT.md`](docs/PROJECT.md) for the agreed architecture, protocol,
 security requirements, and implementation sequence.
@@ -28,11 +29,35 @@ pnpm install --frozen-lockfile
 pnpm run ci
 ```
 
-Run the current CLI from the repository with:
+View the original local CLI's options from this repository.
 
 ```bash
-pnpm --filter deemix-cli start -- <url>
+pnpm --filter deemix-cli start --help
 ```
+
+## Run the remote CLI
+
+Follow [Run the worker](#run-the-worker) and enable the [mock jobs](#try-a-simulated-job).
+Then use a second Bash shell at the repository root. Enter the same token at
+the hidden prompt.
+
+```bash
+pnpm exec turbo run build --filter=@deemix-worker/cli
+pnpm --filter @deemix-worker/cli start --help
+read -rs -p 'Worker token: ' DEEMIX_WORKER_TOKEN && echo
+export DEEMIX_WORKER_TOKEN
+scratch=$(mktemp -d)
+pnpm --filter @deemix-worker/cli start download \
+  --server http://127.0.0.1:6595 --output "$scratch" --bitrate flac \
+  https://www.deezer.com/playlist/123456
+ls -l "$scratch"
+```
+
+The client prints a job ID and saves `track-1.bin` and `track-2.bin` (512 KiB
+each). Use an absolute output path with pnpm because the script runs in
+`apps/cli`. Ctrl+C detaches the client and keeps the job running. See the
+[command reference](apps/cli/README.md) for resume, cancellation, exit codes,
+network security and recovery. Live downloads remain disabled.
 
 ## Run the worker
 

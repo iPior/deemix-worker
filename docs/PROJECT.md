@@ -9,11 +9,11 @@ progress, and receives the completed audio files on the device running the CLI.
 The destination path is always local to the CLI device. The server must not try
 to interpret or write to that path.
 
-Example target command:
+This example uses a TLS reverse proxy.
 
 ```bash
 deemix-worker download \
-  --server http://media-server:6595 \
+  --server https://media-server \
   --output "D:\Music" \
   --bitrate flac \
   "https://www.deezer.com/playlist/123456"
@@ -32,21 +32,22 @@ The current workspaces are:
 - `packages/deezer-sdk`: Deezer API, gateway API, session, and account access.
 - `packages/deemix`: Link resolution, downloading, decryption, metadata,
   tagging, settings, and Spotify conversion.
-- `packages/cli`: The upstream local CLI, retained only as a scaffold.
-- `packages/protocol`: [Version 1 contracts](PROTOCOL.md) shared by the worker and future CLI.
+- `apps/cli`: [Remote client](../apps/cli/README.md) with resumable verified transfers.
+- `packages/local-cli`: The upstream local CLI, `deemix`.
+- `packages/protocol`: [Version 1 contracts](PROTOCOL.md) shared by the worker and remote CLI.
 - `apps/worker`: [Fastify service](../README.md#run-the-worker) with authenticated health checks
   and opt-in mock jobs with a FIFO queue, cancellation, status, SSE replay
   and resumable file transfers.
 
-The existing CLI still creates a downloader on the local machine. It is not yet
-a network client. The worker tests its Deemix adapter offline with a synthetic
+The remote client uses only Commander, the protocol and Node APIs.
+The worker tests its Deemix adapter offline with a synthetic
 playlist, a worker-supplied output location and mocked I/O. There is no live
 session configuration. Before enabling real jobs, review gateway HTTP, disabled
 certificate checks and upstream logging in the SDK and engine. The mock
-runner writes only synthetic bytes. The CLI still needs remote transfer support.
+runner writes only synthetic bytes.
 
 Run `pnpm run ci` with Node.js 24 and pnpm to lint, type-check, build and test.
-Protocol and worker tests run offline. Two existing SDK tests use live metadata requests.
+Protocol, worker and remote CLI tests run offline. Two existing SDK tests use live metadata requests.
 
 ## Target Architecture
 
@@ -69,12 +70,12 @@ apps/
   cli/          Remote command-line client
 packages/
   protocol/     Shared Zod schemas and TypeScript types
+  local-cli/    Original local CLI
   deemix/       Upstream-derived download engine
   deezer-sdk/   Upstream-derived Deezer integration
 ```
 
-Move or replace the existing `packages/cli` when the remote client is
-implemented. Keep worker-specific behavior out of `deemix` and `deezer-sdk` so
+Keep worker-specific behavior out of `deemix` and `deezer-sdk` so
 upstream fixes remain straightforward to review and integrate.
 
 ## Technology Decisions
@@ -106,7 +107,7 @@ IDs.
 5. As each track finishes, the worker records its safe relative path, size, and
    SHA-256 checksum and emits `fileReady`.
 6. The CLI downloads the file to a `.part` path under `--output`.
-7. The CLI verifies size and checksum, atomically renames the file, and
+7. The CLI verifies size and checksum, publishes it atomically without overwriting, and
    acknowledges it.
 8. The worker removes job files after all files are acknowledged or after a
    configured expiration period.
@@ -179,8 +180,9 @@ resume from its last received event.
 4. Complete. Private job directories, file manifests, SHA-256, individual
    HTTP range transfers, acknowledgements and guarded cleanup support mock jobs
    and the offline adapter. See [file lifecycle](PROTOCOL.md#files).
-5. Convert the existing CLI into an HTTP/SSE client with safe local writes.
-6. Add SQLite persistence and resume behavior.
+5. Complete. The remote CLI follows SSE progress, verifies and acknowledges
+   individual files, and resumes retained jobs. The local CLI stays separate.
+6. Add SQLite persistence and recovery across worker restarts.
 7. Add integration tests covering submission, progress, transfer verification,
    reconnection, cancellation, and cleanup.
 8. Add worker Docker packaging and deployment documentation.
@@ -189,9 +191,6 @@ resume from its last received event.
 
 - Choose the SQLite implementation after checking Node.js 24 support and
   cross-platform packaging requirements.
-- Decide whether the CLI package and executable should retain the `deemix-cli`
-  and `deemix` names or be renamed to `deemix-worker`.
-- Define overwrite behavior when a destination file already exists.
 - Define production storage quotas before enabling live downloads. Mock files
   are bounded and storage exhaustion fails the job with `INSUFFICIENT_STORAGE`.
 
