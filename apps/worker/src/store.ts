@@ -16,6 +16,7 @@ export interface JobRecord {
 	directory?: FileIdentity;
 	owned?: OwnedPath[];
 	terminalOrder?: number;
+	ttlSeconds?: number;
 	deleting?: boolean;
 }
 
@@ -94,11 +95,12 @@ function decode(id: unknown, json: unknown) {
 	check(history.length && status === job.status && fileIndex === files.length);
 	check(!files.length || directory || files.every(file => file.entry.status === "acknowledged"));
 	if (status === "queued" || status === "running") {
-		check(terminalOrder === undefined && deleting === undefined);
+		check(terminalOrder === undefined && deleting === undefined && record.ttlSeconds === undefined);
 		check(status !== "queued" || !directory);
 	} else {
 		check(terminalOrder && Number.isSafeInteger(terminalOrder) && terminalOrder > 0);
 		check(deleting === undefined || deleting === true);
+		if (record.ttlSeconds !== undefined) check(Number.isSafeInteger(record.ttlSeconds) && record.ttlSeconds > 0);
 	}
 	return record;
 }

@@ -37,6 +37,7 @@ type Listener = (event: JobEvent) => void;
 
 class JobState {
 	readonly files: JobFiles;
+	expired = false;
 	private readonly listeners = new Map<Listener, () => void>();
 	private closed = false;
 
@@ -88,7 +89,7 @@ class JobState {
 
 export class JobQueue {
 	private readonly pending: QueuedJob[] = [];
-	private readonly terminal = new Map<string, number>();
+	private readonly deadlines = new Map<string, number>();
 	private readonly storage: JobStorage;
 	private readonly store?: JobStore;
 	private readonly sweep: NodeJS.Timeout;
@@ -110,7 +111,7 @@ export class JobQueue {
 			throw error;
 		}
 		this.sweep = setInterval(() => {
-			for (const id of this.terminal.keys()) this.cleanup(id);
+			for (const id of this.deadlines.keys()) this.cleanup(id);
 		}, Math.min(ttlSeconds * 1000, 60_000)).unref();
 		if (autoStart) this.advance();
 	}
@@ -128,14 +129,56 @@ export class JobQueue {
 			.sort((a, b) => a.terminalOrder! - b.terminalOrder!);
 		for (const record of terminal) {
 			this.terminalOrder = record.terminalOrder!;
-			this.terminal.set(record.job.jobId, Date.parse(record.history.at(-1)!.timestamp));
-			this.cleanup(record.job.jobId);
+			const state = this.states.get(record.job.jobId)!;
+			// A shorter retention policy also applies to restored jobs. Persist it
+			// before serving so a later increase cannot resurrect expired files.
+			if (!record.deleting && (record.ttlSeconds === undefined || record.ttlSeconds > this.ttlSeconds)) {
+				state.commit({ ttlSeconds: this.ttlSeconds });
+			}
+			this.retainTerminal(state);
 		}
 		if (interrupted) this.finish(interrupted);
 	}
 
+	private retainTerminal(state: JobState) {
+		const { job, ttlSeconds } = state.record;
+		const ended = Date.parse(state.history.at(-1)!.timestamp);
+		this.deadlines.set(job.jobId, ended + (ttlSeconds ?? this.ttlSeconds) * 1000);
+		this.cleanup(job.jobId);
+	}
+
+	// Access expires at the terminal deadline, independently of the sweep,
+	// database availability and reader reservations. Never undo an observed
+	// expiry if the clock moves backwards while cleanup is pending.
+	private expired(state: JobState) {
+		const id = state.record.job.jobId;
+		const deadline = this.deadlines.get(id);
+		if (!state.expired && (state.record.deleting || (deadline !== undefined && Date.now() >= deadline))) {
+			state.expired = true;
+			this.jobs.delete(id);
+		}
+		return state.expired;
+	}
+
+	private visible(jobId: string) {
+		const state = this.states.get(jobId);
+		if (state && !this.expired(state)) return state;
+	}
+
+	get(jobId: string) {
+		if (this.visible(jobId)) return this.jobs.get(jobId);
+	}
+
 	output(jobId: string) {
-		return this.events(jobId)?.files;
+		return this.visible(jobId)?.files;
+	}
+
+	remove(jobId: string) {
+		const state = this.states.get(jobId);
+		if (!state || state.expired || state.record.deleting) return;
+		// An existing transfer reserves the payload against explicit DELETE.
+		if (state.files.readers) return false;
+		if (!this.expired(state)) return this.cleanup(jobId, true);
 	}
 
 	acknowledge(jobId: string, fileId: string) {
@@ -153,22 +196,21 @@ export class JobQueue {
 
 	private forget(jobId: string) {
 		this.jobs.delete(jobId);
-		this.terminal.delete(jobId);
+		this.deadlines.delete(jobId);
 		this.states.delete(jobId);
 	}
 
-	// Hide committed deletions even if existing readers or foreign entries
-	// prevent physical removal. Only the sweep and reader release need the row.
+	// Physical expiry cleanup requires a durable marker, even after the
+	// public deadline has elapsed. Failed writes are retried by the sweep.
 	private retire(state: JobState) {
 		if (!state.record.deleting) state.commit({ deleting: true });
 		this.jobs.delete(state.record.job.jobId);
 	}
 
 	cleanup(jobId: string, remove = false) {
-		const ended = this.terminal.get(jobId);
 		const state = this.states.get(jobId);
-		if (ended === undefined || !state || (remove && state.files.readers)) return false;
-		const expired = state.record.deleting || Date.now() - ended >= this.ttlSeconds * 1000;
+		if (!this.deadlines.has(jobId) || !state || (remove && state.files.readers)) return false;
+		const expired = this.expired(state);
 		if (!expired && !state.files.allAcknowledged) return false;
 		try {
 			if (expired) this.retire(state);
@@ -196,9 +238,10 @@ export class JobQueue {
 	}
 
 	private evictionCandidate() {
-		for (const id of this.terminal.keys()) {
+		for (const id of this.deadlines.keys()) {
 			const state = this.states.get(id)!;
 			if (state.files.readers || !state.files.allAcknowledged) continue;
+			if (this.expired(state)) this.retire(state);
 			if (state.files.removePayload() === true) return id;
 		}
 	}
@@ -221,8 +264,7 @@ export class JobQueue {
 	}
 
 	events(jobId: string) {
-		const state = this.states.get(jobId);
-		return state?.record.deleting ? undefined : state;
+		return this.visible(jobId);
 	}
 
 	cancel(jobId: string) {
@@ -231,7 +273,7 @@ export class JobQueue {
 			return this.active.done;
 		}
 		const index = this.pending.findIndex(job => job.jobId === jobId);
-		if (index < 0) return this.jobs.get(jobId);
+		if (index < 0) return this.get(jobId);
 		const result = this.finish(this.pending[index]!, "cancelled");
 		this.pending.splice(index, 1);
 		return result;
@@ -356,9 +398,8 @@ export class JobQueue {
 			}
 		}
 		const state = this.states.get(job.jobId)!;
-		state.publish(event, { job: snapshot, terminalOrder: ++this.terminalOrder });
-		this.terminal.set(job.jobId, Date.parse(state.history.at(-1)!.timestamp));
-		this.cleanup(job.jobId);
+		state.publish(event, { job: snapshot, terminalOrder: ++this.terminalOrder, ttlSeconds: this.ttlSeconds });
+		this.retainTerminal(state);
 		return snapshot;
 	}
 }

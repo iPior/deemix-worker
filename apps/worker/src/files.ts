@@ -42,7 +42,9 @@ export class JobStorage {
 
 	create(jobId: string) {
 		if (!this.root) {
-			const path = mkdtempSync(join(realpathSync(tmpdir()), "deemix-worker-"));
+			const parent = tmpdir();
+			mkdirSync(parent, { recursive: true, mode: 0o700 });
+			const path = mkdtempSync(join(realpathSync(parent), "deemix-worker-"));
 			this.root = { path, stat: lstatSync(path) };
 		}
 		this.checkRoot();

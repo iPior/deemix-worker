@@ -147,7 +147,8 @@ body and removes eligible job metadata, replay and payloads with HTTP 204.
 It returns `409 INVALID_JOB_STATE` while queued, running, transferring or
 awaiting acknowledgements. Terminal jobs, including abandoned payloads,
 expire after `WORKER_FILE_TTL_SECONDS` (default 24 hours). The worker checks
-expiry at least once a minute and defers cleanup until open transfers end.
+expiry on access and retries cleanup at least once a minute. Open transfers
+keep their reservations until they close.
 In durable mode, the terminal timestamp includes downtime in the expiry
 calculation. On startup the worker retries interrupted cleanup. It verifies
 directory and file identities and checks the full SHA-256 before serving the
@@ -155,9 +156,11 @@ first request for a restored file, including a range. Acknowledgements
 persist independently of payload removal. Replay always retains the original
 `fileReady` event.
 
-Once expiry is committed, all routes for that job return `404 JOB_NOT_FOUND`
-even if a blocked cleanup still needs to run. Existing transfers keep their
-reservations until they close. The worker removes only tracked files and
+At the deadline, new reads return `404 JOB_NOT_FOUND` even if SQLite cannot
+record the cleanup yet. The worker waits for a durable expiry marker before
+removing expired bytes. Shortening retention on restart also shortens
+existing deadlines. Increasing retention applies to future terminal events.
+The worker removes only tracked files and
 empty directories with matching identities. Acknowledged jobs can be
 deleted while unrelated descendants remain on disk. A replaced job root
 blocks deletion. Private cleanup records count toward capacity until the

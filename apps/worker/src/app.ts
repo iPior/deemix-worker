@@ -157,8 +157,9 @@ export function buildApp({
 				return reply.code(400).send(publicError("INVALID_REQUEST"));
 			}
 			const { jobId } = params.data;
-			if (!queue.output(jobId)) return reply.code(404).send(publicError("JOB_NOT_FOUND"));
-			if (!queue.cleanup(jobId, true)) return reply.code(409).send(publicError("INVALID_JOB_STATE"));
+			const removed = queue.remove(jobId);
+			if (removed === undefined) return reply.code(404).send(publicError("JOB_NOT_FOUND"));
+			if (!removed) return reply.code(409).send(publicError("INVALID_JOB_STATE"));
 			return reply.code(204).send();
 		});
 
@@ -175,7 +176,7 @@ export function buildApp({
 		app.get("/v1/jobs/:jobId", (request, reply) => {
 			const params = JobParamsSchema.safeParse(request.params);
 			if (!params.success) return reply.code(400).send(publicError("INVALID_REQUEST"));
-			const job = jobs.get(params.data.jobId);
+			const job = queue.get(params.data.jobId);
 			if (!job) return reply.code(404).send(publicError("JOB_NOT_FOUND"));
 			return job;
 		});

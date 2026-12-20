@@ -32,8 +32,8 @@ function fixture(ttlSeconds?: number) {
 		for (const app of apps) await app.close();
 		rmSync(dataDir, { recursive: true, force: true });
 	});
-	function start(runner?: JobRunner) {
-		const app = buildApp({ token, dataDir, runner, ttlSeconds, logStream: { write() {} } });
+	function start(runner?: JobRunner, ttl = ttlSeconds) {
+		const app = buildApp({ token, dataDir, runner, ttlSeconds: ttl, logStream: { write() {} } });
 		apps.add(app);
 		const request = (path: string, method: "GET" | "POST" | "DELETE" = "GET", extra = {}) =>
 			app.inject({ method, url: "/v1/jobs" + path, headers: { ...headers, ...extra } });
@@ -486,4 +486,121 @@ test("a disk error removes only the reported partial output and leaves unreporte
 	await start(hold).close();
 	expect(existsSync(join(root, id, "unfinished.part"))).toBe(false);
 	expect(readFileSync(join(root, id, "sibling"), "utf8")).toBe("unrelated");
+});
+
+test.each(["existing", "missing", "nested", "removed"])("creates private ephemeral output with %s TMPDIR", async kind => {
+	const { dataDir } = fixture();
+	const parent = join(dataDir, "temp", kind === "nested" ? "nested" : "");
+	if (kind === "existing" || kind === "removed") mkdirSync(parent);
+	vi.stubEnv("TMPDIR", parent);
+	let path!: string;
+	const app = buildApp({ token, runner: produce(value => { path = value; }), logStream: { write() {} } });
+	try {
+		if (kind === "removed") rmSync(parent, { recursive: true });
+		const job = await app.inject({ url: "/v1/jobs", method: "POST", headers, payload });
+		const url = "/v1/jobs/" + job.json().jobId;
+		expect((await app.inject({ url: url + "/events", headers })).body).toContain("jobFinished");
+		expect((await app.inject({ url: url + "/files", headers })).json().files).toHaveLength(1);
+		const root = join(path, "../..");
+		expect(root.startsWith(join(parent, "deemix-worker-"))).toBe(true);
+		expect(statSync(root).mode & 0o077).toBe(0);
+		expect(existsSync(join(parent, "deemix-worker"))).toBe(false);
+	} finally {
+		vi.unstubAllEnvs();
+		await app.close();
+	}
+});
+
+function failExpiryWrite(failure: "marker" | "delete") {
+	const run = StatementSync.prototype.run;
+	return vi.spyOn(StatementSync.prototype, "run").mockImplementation(function (this: StatementSync, ...args) {
+		const marker = this.sourceSQL.startsWith("INSERT") && JSON.parse(String(args[1])).deleting;
+		if (failure === "marker" ? marker : this.sourceSQL.startsWith("DELETE")) throw new Error("blocked");
+		return run.apply(this, args);
+	});
+}
+
+test.each([
+	["startup", "marker"], ["sweep", "marker"], ["startup", "delete"], ["sweep", "delete"],
+] as const)("denies expired terminal jobs during %s with a blocked %s write and retries after repair", async (phase, failure) => {
+	vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+	const { root, start } = fixture(phase === "startup" ? 3600 : 10);
+	const jobs = [];
+	let index = 0;
+	const a = start(async (...args) => {
+		await produce()(...args);
+		if (++index === 2) throw new Error("synthetic");
+		return index === 3 ? "cancelled" : success;
+	});
+	for (const status of ["completed", "failed", "cancelled"]) {
+		const id = await a.create();
+		await a.request(id + "/events");
+		expect((await a.request(id)).json().status).toBe(status);
+		const file = id + "/files/" + (await a.request(id + "/files")).json().files[0].fileId;
+		jobs.push({ id, file });
+	}
+	if (phase === "startup") await a.close();
+	const write = failExpiryWrite(failure);
+	vi.advanceTimersByTime(10_000);
+	const first = phase === "startup" ? start(hold, 10) : a;
+	for (const attempt of [0, 1]) {
+		const current = attempt === 0 ? first : start(hold, 3600);
+		for (const { id, file } of jobs) {
+			for (const [path, method] of [
+				[id, "GET"], [id + "/events", "GET"], [id + "/files", "GET"], [file, "GET"],
+				[file + "/ack", "POST"], [id + "/cancel", "POST"], [id, "DELETE"],
+			] as const) {
+				expect((await current.request(path, method)).statusCode).toBe(404);
+			}
+			expect((await current.request(file, "GET", { range: "bytes=1-2" })).statusCode).toBe(404);
+			expect(existsSync(join(root, id, "track"))).toBe(failure === "marker");
+		}
+		vi.advanceTimersByTime(120_000);
+		for (const { id } of jobs) expect((await current.request(id)).statusCode).toBe(404);
+		await current.close();
+	}
+	expect(write.mock.calls.length).toBeGreaterThan(6);
+	write.mockRestore();
+	const repaired = start(hold, 3600);
+	for (const { id } of jobs) {
+		expect((await repaired.request(id)).statusCode).toBe(404);
+		expect(existsSync(join(root, id))).toBe(false);
+	}
+});
+
+test("checks expiry before the next sweep and preserves a reserved reader through a failed marker write", async () => {
+	vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+	const { start } = fixture(10);
+	let path!: string;
+	const a = start(produce(value => { path = value; }));
+	const id = await a.create();
+	await a.request(id + "/events");
+	const file = id + "/files/" + (await a.request(id + "/files")).json().files[0].fileId;
+	const release = Promise.withResolvers<void>();
+	const entered = Promise.withResolvers<void>();
+	const open = JobFiles.prototype.open;
+	vi.spyOn(JobFiles.prototype, "open").mockImplementationOnce(async function (this: JobFiles, entry) {
+		entered.resolve();
+		await release.promise;
+		return open.call(this, entry);
+	});
+	const reader = a.request(file).then(response => response.body);
+	await entered.promise;
+	const write = failExpiryWrite("marker");
+	try {
+		vi.setSystemTime(Date.now() + 10_000);
+		expect((await a.request(file)).statusCode).toBe(404);
+		vi.advanceTimersByTime(10_000);
+		expect((await a.request(id)).statusCode).toBe(404);
+		expect((await a.request(file, "GET", { range: "bytes=0-" })).statusCode).toBe(404);
+		expect(existsSync(path)).toBe(true);
+	} finally {
+		release.resolve();
+		expect(await reader).toBe("fixture");
+	}
+	await vi.waitFor(() => expect(write.mock.calls.length).toBeGreaterThan(1));
+	expect(existsSync(path)).toBe(true);
+	write.mockRestore();
+	vi.advanceTimersByTime(10_000);
+	expect(existsSync(path)).toBe(false);
 });
