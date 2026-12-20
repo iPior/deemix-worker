@@ -37,7 +37,8 @@ The current workspaces are:
 - `packages/protocol`: [Version 1 contracts](PROTOCOL.md) shared by the worker and remote CLI.
 - `apps/worker`: [Fastify service](../README.md#run-the-worker) with authenticated health checks
   and opt-in mock jobs with a FIFO queue, cancellation, status, SSE replay
-  and resumable file transfers.
+  and resumable file transfers. A configured data directory enables
+  [restart recovery](../README.md#keep-jobs-across-restarts).
 
 The remote client uses only Commander, the protocol and Node APIs.
 The worker tests its Deemix adapter offline with a synthetic
@@ -87,7 +88,12 @@ upstream fixes remain straightforward to review and integrate.
 - Server-Sent Events for one-way progress streaming and reconnection.
 - HTTP file streaming with range support for resumable transfers.
 - Zod schemas shared through `packages/protocol`.
-- SQLite for durable jobs, event sequence numbers, files, and acknowledgements.
+- Node 24 built-in `node:sqlite` for durable jobs, replay, files and acknowledgements.
+  One exclusive connection owns schema version 1 in `deemix-worker/jobs.sqlite`.
+  Each transition replaces a single job row atomically before publication. Row
+  order preserves submission order. A separate terminal sequence breaks ties
+  for eviction. The terminal event timestamp anchors expiry. Listeners, abort
+  signals and reader counts stay in memory.
 - Commander for the CLI.
 - Pino for structured worker logging.
 - Vitest for unit and integration tests.
@@ -166,7 +172,7 @@ resume from its last received event.
 - Allow queued jobs.
 - Permit three concurrent file transfers by default, configurable per worker.
 - Download each job into its own directory under the worker data directory.
-- Retain up to 100 jobs in memory. Persistence across restarts is planned.
+- Retain up to 100 jobs across restarts with `WORKER_DATA_DIR`, or in memory without it.
 - Expire abandoned job files, initially after 24 hours.
 - Support HTTP range requests and CLI `.part` files for interrupted transfers.
 
@@ -182,15 +188,14 @@ resume from its last received event.
    and the offline adapter. See [file lifecycle](PROTOCOL.md#files).
 5. Complete. The remote CLI follows SSE progress, verifies and acknowledges
    individual files, and resumes retained jobs. The local CLI stays separate.
-6. Add SQLite persistence and recovery across worker restarts.
+6. Complete. SQLite restores retained mock jobs, events and manifests.
+   [Restart recovery](PROTOCOL.md#recovery) resumes queued work and fails interrupted runs.
 7. Add integration tests covering submission, progress, transfer verification,
    reconnection, cancellation, and cleanup.
 8. Add worker Docker packaging and deployment documentation.
 
 ## Open Decisions
 
-- Choose the SQLite implementation after checking Node.js 24 support and
-  cross-platform packaging requirements.
 - Define production storage quotas before enabling live downloads. Mock files
   are bounded and storage exhaustion fails the job with `INSUFFICIENT_STORAGE`.
 

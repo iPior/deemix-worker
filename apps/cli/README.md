@@ -59,8 +59,9 @@ Partials named `.deemix-worker-<jobId>-<fileId>.part` live beside the final
 file. A matching `.part.lock` prevents concurrent writers. After a hard crash,
 confirm no client is still using the file before moving a stale lock aside.
 If a partial fails SHA-256 verification, move it aside before retrying.
-Unacknowledged jobs expire by default 24 hours after termination. A worker
-restart loses all job state.
+Unacknowledged jobs expire by default 24 hours after termination. After a worker
+restart, resume requires [durable worker storage](../../README.md#keep-jobs-across-restarts).
+Interrupted running jobs fail and still offer previously published files.
 
 | Exit | Meaning |
 | --- | --- |
