@@ -604,3 +604,68 @@ test("checks expiry before the next sweep and preserves a reserved reader throug
 	vi.advanceTimersByTime(10_000);
 	expect(existsSync(path)).toBe(false);
 });
+
+test.each(["first", "middle", "last", "restored"])(
+	"keeps the %s queued job cancellable after its start write fails", async position => {
+		const { start } = fixture();
+		const runner = vi.fn(hold);
+		let worker = start(runner);
+		const first = position === "first" ? undefined : await worker.create();
+		let target = first && await worker.create();
+		const sibling = position === "middle" || position === "restored" ? await worker.create() : undefined;
+		const survivor = sibling && await worker.create();
+		if (position === "restored") await worker.close();
+
+		const run = StatementSync.prototype.run;
+		let failed = false;
+		const writes = vi.spyOn(StatementSync.prototype, "run").mockImplementation(function (this: StatementSync, ...args) {
+			if (!failed && this.sourceSQL.startsWith("INSERT") && JSON.parse(String(args[1])).job.status === "running") {
+				failed = true;
+				throw new Error("failed start");
+			}
+			return run.apply(this, args);
+		});
+		if (position === "restored") worker = start(runner);
+		else if (first) expect((await worker.request(first + "/cancel", "POST")).statusCode).toBe(200);
+		else target = await worker.create();
+
+		expect((await worker.request(target!)).json().status).toBe("queued");
+		expect(failed).toBe(true);
+		expect((await worker.submit()).statusCode).toBe(429);
+		const queued = (await worker.request(target + "/events")).body;
+		expect(queued).toContain("jobQueued");
+		expect(queued).not.toContain("jobStarted");
+		if (sibling) {
+			writes.mockImplementationOnce(() => { throw new Error("failed cancellation"); });
+			expect((await worker.request(target + "/cancel", "POST")).statusCode).toBe(500);
+			expect((await worker.request(target + "/events")).body).toBe(queued);
+			expect((await worker.request(sibling + "/cancel", "POST")).statusCode).toBe(200);
+		}
+		writes.mockRestore();
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const cancelled = await worker.request(target + "/cancel", "POST");
+			expect(cancelled.statusCode).toBe(200);
+			expect(cancelled.json().status).toBe("cancelled");
+		}
+		const history = (await worker.request(target + "/events")).body;
+		expect(history.startsWith(queued)).toBe(true);
+		expect(history.match(/jobCancelled/g)).toHaveLength(1);
+		expect(history).not.toContain("jobStarted");
+		expect(runner).toHaveBeenCalledTimes(first ? 1 : 0);
+		await worker.close();
+
+		const restarted: string[] = [];
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const next = start(async job => {
+				restarted.push("/" + job.jobId);
+				return success;
+			});
+			expect((await next.request(target + "/events")).body).toBe(history);
+			expect((await next.request(target + "/cancel", "POST")).statusCode).toBe(200);
+			if (sibling) expect((await next.request(sibling)).json().status).toBe("cancelled");
+			if (survivor) expect((await next.request(survivor + "/events")).body).toContain("jobFinished");
+			await next.close();
+		}
+		expect(restarted).toEqual(survivor ? [survivor] : []);
+	}
+);

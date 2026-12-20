@@ -296,28 +296,36 @@ export class JobQueue {
 		}
 	}
 
+	private pause() {
+		// The last committed snapshot remains authoritative until recovery.
+		this.stopped = true;
+		this.active = undefined;
+		for (const state of this.states.values()) state.close();
+	}
+
 	advance() {
 		if (this.stopped || this.active) return;
-		const job = this.pending.shift();
+		const job = this.pending[0];
 		if (!job) return;
+		const state = this.states.get(job.jobId)!;
+		try {
+			state.publish({ type: "jobStarted", data: {} }, { job: { ...job, status: "running" } });
+		} catch {
+			// A failed start must leave the job queued and cancellable.
+			this.pause();
+			return;
+		}
+		this.pending.shift();
 		const controller = new AbortController();
-		const done = this.run(job, controller.signal);
+		const done = this.run(job, state, controller.signal);
 		this.active = { jobId: job.jobId, controller, done };
 		void done.then(() => {
 			this.active = undefined;
 			this.advance();
-		}, () => {
-			// A failed start or terminal commit leaves the last durable snapshot
-			// authoritative. Do not run another job until recovery.
-			this.stopped = true;
-			this.active = undefined;
-			for (const state of this.states.values()) state.close();
-		});
+		}, () => this.pause());
 	}
 
-	private async run(job: QueuedJob, signal: AbortSignal) {
-		const state = this.states.get(job.jobId)!;
-		state.publish({ type: "jobStarted", data: {} }, { job: { ...job, status: "running" } });
+	private async run(job: QueuedJob, state: JobState, signal: AbortSignal) {
 		let last = -1;
 		let result: JobSummary | "cancelled" | undefined;
 		const files = state.files;

@@ -209,7 +209,8 @@ If startup fails, stop other workers and check storage access, permissions
 and available space. Preserve the whole directory, including any journal,
 before repair or rollback. The worker refuses incompatible or damaged
 stores. If a write prevents starting or finishing a job, the queue pauses
-and streams close. Fix storage and restart to recover the last commit.
+and streams close. Once writes recover, queued jobs can still be cancelled
+before restarting. Restart to resume the remaining queue.
 For rollback, run the older binary with separate storage. Older versions
 cannot read retained jobs, and rollback cannot restore removed bytes.
 Keep the original files in place for a later upgrade. Copies can have
