@@ -461,3 +461,70 @@ test("keeps matching HTTP status values out of error output", async () => {
 	expect(await run(["download", url, ...args], "401")).toBe(1);
 	expect(log.includes("401")).toBe(false);
 });
+
+test.each(["download", "resume", "cancel"])("rejects an embedded bearer in the job ID on %s", async command => {
+	const secret = jobId.slice(9);
+	const argv = command === "download" ? [command, url, ...args]
+		: command === "resume" ? [command, jobId, ...args] : [command, jobId, "--server", server];
+	const result = await run(argv, secret);
+	expect(log.includes(secret)).toBe(false);
+	expect(calls.some(request => request.url.includes(secret))).toBe(false);
+	expect(calls).toHaveLength(command === "download" ? 1 : 0);
+	expect(result).toBe(1);
+});
+
+test.each(["event", "manifest"])("rejects an embedded bearer in the file ID from the %s", async source => {
+	const secret = source === "event" ? fileId.slice(9) : fileId.slice(-12);
+	respond = request => request.url.endsWith("/events")
+		? stream(event(1, "fileReady", file) + event(2, "jobFinished", summary)) : undefined;
+	const result = await run(source === "event" ? ["download", url, ...args] : ["resume", jobId, ...args], secret);
+	expect(log.includes(secret)).toBe(false);
+	expect(log.includes(jobId)).toBe(true);
+	expect(calls.some(request => request.url.includes(secret))).toBe(false);
+	expect(existsSync(part) || existsSync(final)).toBe(false);
+	expect(result).toBe(1);
+});
+
+test.each(["middle", "slash"])("rejects an embedded bearer in a complete relative path (%s)", async position => {
+	const secret = position === "slash" ? token + "/" + randomUUID() : token;
+	const relativePath = `album/Track-${secret}-suffix.bin`;
+	respond = request => request.url.endsWith("/files")
+		? Response.json({ jobId, files: [{ ...file, relativePath }] }) : undefined;
+	const result = await run(undefined, secret);
+	expect(existsSync(join(output, "album"))).toBe(false);
+	expect(acknowledged).toBe(false);
+	expect(result).toBe(1);
+});
+
+test("blocks an embedded bearer spanning multiple request path segments", async () => {
+	const secret = jobId.slice(-12) + "/files/" + fileId.slice(0, 8);
+	const result = await run(undefined, secret);
+	expect(calls.some(request => request.url.includes(secret))).toBe(false);
+	expect(acknowledged).toBe(false);
+	expect(result).toBe(1);
+});
+
+test("blocks an embedded bearer spanning identifiers in the partial filename", async () => {
+	const secret = jobId.slice(-12) + "-" + fileId.slice(0, 8);
+	const result = await run(undefined, secret);
+	expect(callsTo(fileId)).toHaveLength(0);
+	expect(existsSync(part) || existsSync(final)).toBe(false);
+	expect(result).toBe(1);
+});
+
+test("redacts an embedded bearer in fractional progress without hiding recovery IDs", async () => {
+	const percent = 0.123456789;
+	const secret = String(percent).slice(2);
+	respond = request => request.url.endsWith("/events")
+		? stream(event(1, "trackProgress", { percent }) + event(2, "jobFinished", summary)) : undefined;
+	expect(await run(["download", url, ...args], secret)).toBe(0);
+	expect(log.includes(secret)).toBe(false);
+	expect(log.includes(jobId) && log.includes(fileId)).toBe(true);
+});
+
+test("redacts an embedded bearer in HTTP diagnostics", async () => {
+	respond = () => new Response(null, { status: 401 });
+	const secret = String(401).slice(0, 2);
+	expect(await run(["download", url, ...args], secret)).toBe(1);
+	expect(log.includes(secret)).toBe(false);
+});

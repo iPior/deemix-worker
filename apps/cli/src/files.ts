@@ -3,7 +3,7 @@ import {
 	accessSync, constants, linkSync, lstatSync, mkdirSync, unlinkSync, writeFileSync, type Stats,
 } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
-import { dirname, join, parse, resolve, sep } from "node:path";
+import { dirname, join, parse, posix, resolve, sep } from "node:path";
 import type { FileEntry } from "@deemix-worker/protocol";
 import { check, chunks, contentType, retry, Transient, type WorkerApi } from "./http.js";
 
@@ -106,6 +106,8 @@ export async function save(api: WorkerApi, root: string, jobId: string, file: Fi
 	// FileEntrySchema enforces portable literal path components. Reserve the
 	// partial namespace so another entry cannot target our working files.
 	check(!file.relativePath.split("/").some(part => /^\.deemix-worker-/i.test(part)), "Reserved file name.");
+	const partial = posix.join(posix.dirname(file.relativePath), `.deemix-worker-${jobId}-${file.fileId}.part`);
+	api.checkReference(file.relativePath, partial, partial + ".lock");
 	const final = join(root, file.relativePath);
 	const parent = dirname(final);
 	directory(parent, true);
@@ -114,7 +116,7 @@ export async function save(api: WorkerApi, root: string, jobId: string, file: Fi
 		return () => checkVerified(final, verified);
 	}
 	check(file.status === "ready", "Acknowledged file missing from local output.");
-	const part = join(parent, `.deemix-worker-${jobId}-${file.fileId}.part`);
+	const part = join(root, partial);
 	// Keep a second resume from appending through an open descriptor after publication.
 	const lock = part + ".lock";
 	writeFileSync(lock, "", { flag: "wx", mode: 0o600 });

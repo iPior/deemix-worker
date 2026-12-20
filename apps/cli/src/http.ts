@@ -44,16 +44,17 @@ type Schema<T> = { safeParse(data: unknown): { success: true; data: T } | { succ
 export class WorkerApi {
 	constructor(private origin: string, private token: string, readonly signal: AbortSignal) {}
 
-	// UUIDs are valid bearer values too. Do not turn a reflected credential
-	// into a recovery ID, a request path or a local filename.
-	checkReference(id: string, relativePath?: string) {
-		check(id !== this.token && !relativePath?.split("/").some(part =>
-			part === this.token || part.startsWith(this.token + ".")), "Unsafe job or file reference.");
+	// Check complete values as well as individual IDs. A credential may
+	// span several path components or be embedded in a longer valid UUID.
+	checkReference(...values: string[]) {
+		check(!values.some(value => value.includes(this.token)), "Unsafe job or file reference.");
 	}
 
 	async request(path: string, method = "GET", headers: Record<string, string> = {}, body?: string) {
 		this.signal.throwIfAborted();
-		const response = await fetch(this.origin + "/v1/jobs" + path, {
+		const url = this.origin + "/v1/jobs" + path;
+		this.checkReference(url);
+		const response = await fetch(url, {
 			method, body, signal: this.signal, redirect: "manual",
 			headers: { authorization: "Bearer " + this.token, ...headers },
 		}).catch(() => { throw new Transient("Cannot reach worker."); });

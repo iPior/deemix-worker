@@ -35,15 +35,16 @@ export async function main(args: string[], token: string | undefined, signal: Ab
 	let code = 0;
 	let progressLine = false;
 
-	// Dynamic status fields are UUIDs or numbers. Match whole fields so a
-	// short numeric token cannot damage unrelated recovery IDs.
-	function redact(text: string) {
-		return text.replace(/[^\s()%]+/g, field => field === token ? "[redacted]" : field);
+	// Filter the complete rendered text, including credentials embedded in
+	// other values. The replacement cannot occur in a valid bearer token.
+	function write(stream: NodeJS.WritableStream, text: string) {
+		stream.write(token ? text.replaceAll(token, "***") : text);
 	}
 
 	function report(line: string, progress = false) {
-		const live = progress && process.stdout.isTTY;
-		process.stdout.write((progressLine ? "\r\x1b[2K" : "") + redact(line) + (live ? "" : "\n"));
+		const redraw = "\r\x1b[2K";
+		const live = progress && process.stdout.isTTY && !(token && redraw.includes(token));
+		write(process.stdout, (progressLine ? redraw : "") + line + (live ? "" : "\n"));
 		progressLine = Boolean(live);
 	}
 
@@ -55,7 +56,7 @@ export async function main(args: string[], token: string | undefined, signal: Ab
 	const program = new Command()
 		.name("deemix-worker")
 		.description("Transfer playlists from a remote worker. Set DEEMIX_WORKER_TOKEN for authentication.")
-		.configureOutput({ writeErr: () => {} })
+		.configureOutput({ writeOut: text => write(process.stdout, text), writeErr: () => {} })
 		.exitOverride();
 
 	function command(name: string, description: string) {
@@ -103,16 +104,16 @@ export async function main(args: string[], token: string | undefined, signal: Ab
 		await program.parseAsync(args, { from: "user" });
 		return code;
 	} catch (error) {
-		if (progressLine) process.stdout.write("\n");
+		if (progressLine) write(process.stdout, "\n");
 		if (signal.aborted) {
-			process.stderr.write(redact("Interrupted. Resume with the job ID if available.\n"));
+			write(process.stderr, "Interrupted. Resume with the job ID if available.\n");
 			return 130;
 		}
 		if (error instanceof CommanderError && error.exitCode === 0) return 0;
 		const message = error instanceof CliError ? error.message : error instanceof CommanderError
 			? "Invalid arguments. See deemix-worker --help."
 			: "Operation failed. Check the output directory and worker response.";
-		process.stderr.write(redact(message) + "\n");
+		write(process.stderr, message + "\n");
 		return 1;
 	}
 }
