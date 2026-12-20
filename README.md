@@ -197,6 +197,11 @@ fails once with `INTERNAL_ERROR`. Its published files remain available.
 Use [CLI resume](apps/cli/README.md#resume-or-cancel) with the same job ID
 and output directory to collect them. Submit a new job to run it again.
 The 100-job limit and terminal expiry still apply, including time offline.
+Expired jobs disappear from the API even when removal is blocked. The
+worker leaves unknown or replaced files alone and retries cleanup. These
+records still occupy capacity. If cleanup stalls, stop the worker, check
+permissions and move any unrelated content out of its job directories
+before restarting.
 
 If startup fails, stop other workers and check storage access, permissions
 and available space. Preserve the whole directory, including any journal,

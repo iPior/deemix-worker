@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import {
@@ -18,7 +18,13 @@ export const mockRunner: JobRunner = async (_job, signal, progress, output) => {
 		await setTimeout(500, undefined, { signal });
 		if (percent === 50 || percent === 100) {
 			const path = join(output.directory, `track-${percent / 50}.bin`);
-			await writeFile(path, Buffer.alloc(512 * 1024, percent), { flag: "wx", signal });
+			const file = await open(path, "wx");
+			try {
+				output.track(path);
+				await file.writeFile(Buffer.alloc(512 * 1024, percent), { signal });
+			} finally {
+				await file.close();
+			}
 			output.complete(path);
 		}
 		progress(percent);
@@ -40,7 +46,7 @@ class JobState {
 		private readonly jobs: JobRepository,
 		private readonly store?: JobStore,
 	) {
-		this.files = new JobFiles(storage, record, directory => this.commit({ directory }));
+		this.files = new JobFiles(storage, record, patch => this.commit(patch));
 	}
 
 	get history() {
@@ -64,17 +70,17 @@ class JobState {
 		this.listeners.clear();
 	}
 
-	commit(patch: Partial<JobRecord>) {
-		this.store?.save({ ...this.record, ...patch });
+	commit(patch: Partial<JobRecord>, victim?: string) {
+		this.store?.save({ ...this.record, ...patch }, victim);
 		Object.assign(this.record, patch);
 		if (patch.job) this.jobs.save(patch.job);
 	}
 
-	publish(update: Update, patch: Partial<JobRecord> = {}) {
+	publish(update: Update, patch: Partial<JobRecord> = {}, victim?: string) {
 		const event: JobEvent = {
 			version: 1, id: this.history.length + 1, jobId: this.record.job.jobId, timestamp: new Date().toISOString(), ...update,
 		};
-		this.commit({ ...patch, history: [...this.history, event] });
+		this.commit({ ...patch, history: [...this.history, event] }, victim);
 		for (const listener of this.listeners.keys()) listener(event);
 		if (this.record.terminalOrder) this.close();
 	}
@@ -129,7 +135,7 @@ export class JobQueue {
 	}
 
 	output(jobId: string) {
-		return this.states.get(jobId)?.files;
+		return this.events(jobId)?.files;
 	}
 
 	acknowledge(jobId: string, fileId: string) {
@@ -145,43 +151,69 @@ export class JobQueue {
 		return true;
 	}
 
-	// All decisions about expiry, eviction and removal are synchronous with reader reservations.
+	private forget(jobId: string) {
+		this.jobs.delete(jobId);
+		this.terminal.delete(jobId);
+		this.states.delete(jobId);
+	}
+
+	// Hide committed deletions even if existing readers or foreign entries
+	// prevent physical removal. Only the sweep and reader release need the row.
+	private retire(state: JobState) {
+		if (!state.record.deleting) state.commit({ deleting: true });
+		this.jobs.delete(state.record.job.jobId);
+	}
+
 	cleanup(jobId: string, remove = false) {
 		const ended = this.terminal.get(jobId);
 		const state = this.states.get(jobId);
-		if (ended === undefined || !state || state.files.readers) return false;
+		if (ended === undefined || !state || (remove && state.files.readers)) return false;
 		const expired = state.record.deleting || Date.now() - ended >= this.ttlSeconds * 1000;
 		if (!expired && !state.files.allAcknowledged) return false;
 		try {
-			// Persist expiry before unlinking any unacknowledged bytes. A committed
-			// final ack already supplies the retry intent for ordinary cleanup.
-			if (expired && !state.record.deleting) state.commit({ deleting: true });
-			if (!state.files.removePayload()) return false;
+			if (expired) this.retire(state);
+			if (state.files.readers) return false;
+			const removed = state.files.removePayload();
+			if (!removed) return false;
+			if (removed === "retained") {
+				// An acknowledged job can relinquish its public metadata while
+				// unknown descendants stay untouched and cleanup remains retryable.
+				if (remove) this.retire(state);
+				return remove;
+			}
 			if (remove || expired) {
 				this.store?.delete(jobId);
-				this.jobs.delete(jobId);
-				this.terminal.delete(jobId);
-				this.states.delete(jobId);
+				this.forget(jobId);
 			} else if (state.record.directory) {
 				state.commit({ directory: undefined });
 			}
 			return true;
-		} catch {
+		} catch (error) {
+			if (remove) throw error;
 			// Leave metadata in place for the next sweep or startup.
 			return false;
 		}
 	}
 
+	private evictionCandidate() {
+		for (const id of this.terminal.keys()) {
+			const state = this.states.get(id)!;
+			if (state.files.readers || !state.files.allAcknowledged) continue;
+			if (state.files.removePayload() === true) return id;
+		}
+	}
+
 	submit(request: CreateJob) {
 		if (this.stopped) return;
-		if (this.states.size >= 100) {
-			if (![...this.terminal.keys()].some(id => this.cleanup(id, true))) return;
-		}
+		const full = this.states.size >= 100;
+		const victim = full ? this.evictionCandidate() : undefined;
+		if (full && !victim) return;
 		const job: QueuedJob = {
 			...request, jobId: randomUUID(), createdAt: new Date().toISOString(), status: "queued",
 		};
 		const state = new JobState({ job, history: [], files: [] }, this.storage, this.jobs, this.store);
-		state.publish({ type: "jobQueued", data: {} }, { job });
+		state.publish({ type: "jobQueued", data: {} }, { job }, victim);
+		if (victim) this.forget(victim);
 		this.states.set(job.jobId, state);
 		this.pending.push(job);
 		this.advance();
@@ -189,7 +221,8 @@ export class JobQueue {
 	}
 
 	events(jobId: string) {
-		return this.states.get(jobId);
+		const state = this.states.get(jobId);
+		return state?.record.deleting ? undefined : state;
 	}
 
 	cancel(jobId: string) {
@@ -252,15 +285,32 @@ export class JobQueue {
 		let full = false;
 		function recordFailure(error: unknown) {
 			failed = true;
-			full ||= storageFull(error);
+			if (storageFull(error) && error instanceof Error) {
+				full = true;
+				try {
+					files.trackIncomplete(error);
+				} catch {
+					// Keep unverified partial data for manual recovery.
+				}
+			}
 		}
 		const output: JobOutput = {
 			get directory() {
 				if (!accepting || signal.aborted) throw new Error("Inactive job");
 				return files.createDirectory();
 			},
+			track(path) {
+				if (!accepting || signal.aborted) throw new Error("Inactive job");
+				files.track(path);
+			},
 			complete(path) {
 				if (!accepting || signal.aborted) return;
+				try {
+					files.track(path);
+				} catch (error) {
+					recordFailure(error);
+					return;
+				}
 				// Deemix listeners are synchronous. Drain completed tracks in order before finishing.
 				pending = pending.then(async () => {
 					if (signal.aborted) return;

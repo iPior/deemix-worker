@@ -154,3 +154,11 @@ directory and file identities and checks the full SHA-256 before serving the
 first request for a restored file, including a range. Acknowledgements
 persist independently of payload removal. Replay always retains the original
 `fileReady` event.
+
+Once expiry is committed, all routes for that job return `404 JOB_NOT_FOUND`
+even if a blocked cleanup still needs to run. Existing transfers keep their
+reservations until they close. The worker removes only tracked files and
+empty directories with matching identities. Acknowledged jobs can be
+deleted while unrelated descendants remain on disk. A replaced job root
+blocks deletion. Private cleanup records count toward capacity until the
+worker finishes removal. At capacity, admission and eviction commit together.

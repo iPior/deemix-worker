@@ -1,3 +1,4 @@
+/// <reference lib="es2024.promise" />
 import { randomUUID } from "node:crypto";
 import {
 	existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync,
@@ -8,6 +9,7 @@ import { join } from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { buildApp } from "../src/app.js";
+import { JobFiles } from "../src/files.js";
 import type { JobRunner } from "../src/queue.js";
 
 const token = randomUUID();
@@ -311,4 +313,177 @@ test("never publishes an uncommitted file or consumes its event ID", async () =>
 	const b = start(hold);
 	expect((await b.request(id + "/events")).body).toBe(history);
 	expect((await b.request(id + "/files")).json().files).toEqual([]);
+});
+
+test.each(["ack", "expiry"])("removes only the original nested outputs during %s cleanup", async trigger => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	const { start, root, dataDir } = fixture(60);
+	const a = start(async (_job, _signal, _progress, output) => {
+		for (const name of ["one", "two", "three", "four", "five", "six", "intact"]) {
+			const path = join(output.directory, name, "track");
+			mkdirSync(join(output.directory, name));
+			writeFileSync(path, "owned");
+			output.complete(path);
+		}
+		const partial = join(output.directory, "incomplete.part");
+		writeFileSync(partial, "partial");
+		output.complete(partial);
+		return success;
+	});
+	const id = await a.create();
+	await a.request(id + "/events");
+	const files = (await a.request(id + "/files")).json().files;
+	expect(files).toHaveLength(7);
+	await a.close();
+
+	const dir = join(root, id);
+	for (const name of ["one/track", "two/track", "three", "four/track", "five/track", "six/track"]) {
+		renameSync(join(dir, name), join(dataDir, name.split("/")[0]!));
+	}
+	for (const name of ["one/track", "three", "sibling"]) {
+		mkdirSync(join(dir, name));
+		writeFileSync(join(dir, name, "marker"), "foreign");
+	}
+	writeFileSync(join(dir, "two/track"), "foreign");
+	writeFileSync(join(dir, "loose"), "foreign");
+	symlinkSync(join(dataDir, "four"), join(dir, "four/track"));
+	linkSync(join(dataDir, "five"), join(dir, "five/track"));
+	// Move the original file into a different directory at the same relative path.
+	renameSync(join(dataDir, "three/track"), join(dir, "three/track"));
+	if (trigger === "expiry") vi.setSystemTime(Date.now() + 61_000);
+	const b = start(hold);
+	if (trigger === "ack") {
+		for (const file of files) {
+			expect((await b.request(id + "/files/" + file.fileId + "/ack", "POST")).statusCode).toBe(200);
+		}
+		await b.request(id, "DELETE");
+	}
+	await b.close();
+	const c = start(hold);
+	for (const name of ["one/track/marker", "three/marker", "sibling/marker", "two/track", "loose"]) {
+		expect(readFileSync(join(dir, name), "utf8")).toBe("foreign");
+	}
+	for (const name of ["four/track", "five/track", "three/track"]) expect(existsSync(join(dir, name))).toBe(true);
+	expect(existsSync(join(dir, "intact"))).toBe(false);
+	expect(existsSync(join(dir, "incomplete.part"))).toBe(false);
+	await c.close();
+	for (const name of ["one/track", "two/track", "three", "four/track", "five/track", "sibling", "loose"]) {
+		rmSync(join(dir, name), { recursive: true });
+	}
+	await start(hold).close();
+	expect(existsSync(dir)).toBe(false);
+});
+
+test("hides every route during blocked expiry and retries even after a longer TTL restart", async () => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	const { start, root } = fixture(60);
+	const a = start(produce());
+	const id = await a.create();
+	await a.request(id + "/events");
+	const file = id + "/files/" + (await a.request(id + "/files")).json().files[0].fileId;
+	await a.close();
+	const dir = join(root, id);
+	renameSync(dir, dir + "-moved");
+	mkdirSync(dir);
+	const now = Date.now();
+	vi.setSystemTime(now + 61_000);
+	for (const time of [now + 61_000, now]) {
+		vi.setSystemTime(time);
+		const b = start(hold);
+		for (const [path, method] of [
+			[id, "GET"], [id + "/events", "GET"], [id + "/files", "GET"], [file, "GET"],
+			[file + "/ack", "POST"], [id + "/cancel", "POST"], [id, "DELETE"],
+		] as const) {
+			const response = await b.request(path, method);
+			expect(response.statusCode).toBe(404);
+			expect(response.json().code).toBe("JOB_NOT_FOUND");
+		}
+		expect((await b.request(file, "GET", { range: "bytes=0-2" })).statusCode).toBe(404);
+		await b.close();
+	}
+	rmSync(dir, { recursive: true });
+	renameSync(dir + "-moved", dir);
+	const c = start(hold);
+	expect((await c.request(id)).statusCode).toBe(404);
+	expect(existsSync(dir)).toBe(false);
+});
+
+test.each(["INSERT", "DELETE"])("preserves eviction order when capacity admission fails on %s", async operation => {
+	const { start } = fixture();
+	const a = start(hold);
+	await a.create();
+	const newer = await a.create();
+	const oldest = await a.create();
+	for (let i = 1; i <= 97; i++) expect((await a.submit("192.0.2." + i)).statusCode).toBe(202);
+	expect((await a.submit()).statusCode).toBe(429);
+	await a.request(oldest + "/cancel", "POST");
+	await a.request(newer + "/cancel", "POST");
+	const history = (await a.request(oldest + "/events")).body;
+	const run = StatementSync.prototype.run;
+	let injected = false;
+	const spy = vi.spyOn(StatementSync.prototype, "run").mockImplementation(function (this: StatementSync, ...args) {
+		if (!injected && this.sourceSQL.startsWith(operation)) {
+			injected = true;
+			throw new Error("simulated storage failure");
+		}
+		return run.apply(this, args);
+	});
+	expect((await a.submit()).statusCode).toBe(500);
+	spy.mockRestore();
+	expect(injected).toBe(true);
+	expect((await a.request(oldest + "/events")).body).toBe(history);
+	expect((await a.request(newer)).statusCode).toBe(200);
+	await a.close();
+	const b = start(hold);
+	expect((await b.request(oldest + "/events")).body).toBe(history);
+	expect((await b.request(newer)).statusCode).toBe(200);
+	await b.create();
+	expect((await b.request(oldest)).statusCode).toBe(404);
+	expect((await b.request(newer)).json().status).toBe("cancelled");
+});
+
+test("expiry rejects new readers while a reserved transfer finishes", async () => {
+	vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+	const { start } = fixture(10);
+	let path!: string;
+	const a = start(produce(value => { path = value; }));
+	const id = await a.create();
+	await a.request(id + "/events");
+	const file = id + "/files/" + (await a.request(id + "/files")).json().files[0].fileId;
+	const release = Promise.withResolvers<void>();
+	const entered = Promise.withResolvers<void>();
+	const open = JobFiles.prototype.open;
+	vi.spyOn(JobFiles.prototype, "open").mockImplementationOnce(async function (this: JobFiles, entry) {
+		entered.resolve();
+		await release.promise;
+		return open.call(this, entry);
+	});
+	const reader = a.request(file).then(response => response.body);
+	await entered.promise;
+	try {
+		vi.advanceTimersByTime(10_000);
+		expect(existsSync(path)).toBe(true);
+		expect((await a.request(file)).statusCode).toBe(404);
+		expect((await a.request(file, "GET", { range: "bytes=1-2" })).statusCode).toBe(404);
+	} finally {
+		release.resolve();
+		expect(await reader).toBe("fixture");
+	}
+	await vi.waitFor(() => expect(existsSync(path)).toBe(false));
+});
+
+test("a disk error removes only the reported partial output and leaves unreported siblings alone", async () => {
+	const { start, root } = fixture();
+	const a = start(async (_job, _signal, _progress, output) => {
+		const path = join(output.directory, "unfinished.part");
+		writeFileSync(path, "partial");
+		writeFileSync(join(output.directory, "sibling"), "unrelated");
+		throw Object.assign(new Error("out of space"), { code: "ENOSPC", path });
+	});
+	const id = await a.create();
+	expect((await a.request(id + "/events")).body).toContain("INSUFFICIENT_STORAGE");
+	await a.close();
+	await start(hold).close();
+	expect(existsSync(join(root, id, "unfinished.part"))).toBe(false);
+	expect(readFileSync(join(root, id, "sibling"), "utf8")).toBe("unrelated");
 });

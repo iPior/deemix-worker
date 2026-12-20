@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-	constants, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync, rmSync, type Stats,
+	constants, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync, unlinkSync, type Stats,
 } from "node:fs";
 import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,6 +10,7 @@ import type { JobRecord } from "./store.js";
 
 export interface JobOutput {
 	readonly directory: string;
+	track(path: string): void;
 	complete(path: string): void;
 }
 
@@ -73,6 +74,12 @@ export class JobStorage {
 	}
 }
 
+export interface OwnedPath {
+	name: string;
+	directory: boolean;
+	stat: FileIdentity;
+}
+
 export interface StoredFile {
 	entry: FileEntry;
 	stat: FileVersion;
@@ -85,7 +92,7 @@ export class JobFiles {
 	constructor(
 		private readonly storage: JobStorage,
 		private readonly record: JobRecord,
-		private readonly saveDirectory: (directory: FileIdentity) => void,
+		private readonly commit: (patch: Pick<Partial<JobRecord>, "directory" | "owned">) => void,
 	) {}
 
 	manifest() {
@@ -101,7 +108,7 @@ export class JobFiles {
 	}
 
 	createDirectory() {
-		if (!this.record.directory) this.saveDirectory(this.storage.create(this.record.job.jobId));
+		if (!this.record.directory) this.commit({ directory: this.storage.create(this.record.job.jobId) });
 		return this.checkDirectory();
 	}
 
@@ -115,14 +122,67 @@ export class JobFiles {
 		return path;
 	}
 
+	// Record actual output and parent identities while this runner is writing.
+	// Never infer ownership from names or from directory contents on recovery.
+	track(path: string) {
+		const root = this.checkDirectory();
+		const name = RelativePathSchema.parse(relative(root, path).split(sep).join("/"));
+		if (join(root, name) !== path) throw new Error("Invalid output");
+		const owned = [...(this.record.owned ?? [])];
+		let part = "";
+		for (const component of name.split("/")) {
+			part = part ? part + "/" + component : component;
+			const stat = lstatSync(join(root, part));
+			const directory = part !== name;
+			if (directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1) throw new Error("Unsafe output");
+			const previous = owned.find(item => item.name === part);
+			if (!previous) owned.push({ name: part, directory, stat: identity(stat) });
+			else if (previous.directory !== directory || !sameFile(previous.stat, stat)) throw new Error("Changed output");
+		}
+		if (owned.length !== this.record.owned?.length) this.commit({ owned });
+	}
+
+	// Runners can report a partial path with a disk error before complete().
+	// Accept only an exact validated output path, never scan for other files.
+	trackIncomplete(error: NodeJS.ErrnoException) {
+		if (!this.record.directory) return;
+		const path = error.path ?? error.message;
+		if (!path.startsWith(this.storage.path(this.record.job.jobId) + sep)) return;
+		this.track(path);
+	}
+
 	removePayload() {
 		if (!this.record.directory) return true;
 		try {
 			this.storage.checkRoot();
 			// A crash can leave the database one step behind a successful unlink.
 			if (!lstatSync(this.storage.path(this.record.job.jobId), { throwIfNoEntry: false })) return true;
-			rmSync(this.checkDirectory(), { recursive: true });
-			return true;
+			const root = this.checkDirectory();
+			const directories = new Set([""]);
+			// Entries are recorded parent first. Only descend through matching
+			// ancestors. rmdir refuses to remove any unknown descendants.
+			for (const { name, directory, stat } of this.record.owned ?? []) {
+				const parent = name.substring(0, name.lastIndexOf("/"));
+				if (!directories.has(parent)) continue;
+				const path = join(root, name);
+				const actual = lstatSync(path, { throwIfNoEntry: false });
+				if (!actual || !sameFile(stat, actual)) continue;
+				if (directory && actual.isDirectory()) directories.add(name);
+				if (!directory && actual.isFile() && actual.nlink === 1) {
+					const published = this.record.files.find(file => file.entry.relativePath === name);
+					if (!published || sameVersion(published.stat, actual)) unlinkSync(path);
+				}
+			}
+			let retained = false;
+			for (const name of [...directories].reverse()) {
+				try {
+					rmdirSync(join(root, name));
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException).code !== "ENOTEMPTY") throw error;
+					retained = true;
+				}
+			}
+			return retained ? "retained" : true;
 		} catch {
 			return false;
 		}
@@ -130,15 +190,23 @@ export class JobFiles {
 
 	// Validate the path and the opened descriptor on both registration and every read.
 	private checkPath(name: string) {
-		let path = this.checkDirectory();
+		const root = this.checkDirectory();
 		const parts = name.split("/");
+		let parent = "";
 		for (const part of parts.slice(0, -1)) {
-			path = join(path, part);
-			if (!lstatSync(path).isDirectory()) throw new Error("Invalid directory");
+			parent = parent ? parent + "/" + part : part;
+			const expected = this.record.owned?.find(item => item.name === parent);
+			const actual = lstatSync(join(root, parent));
+			if (!expected?.directory || !actual.isDirectory() || !sameFile(expected.stat, actual)) {
+				throw new Error("Invalid directory");
+			}
 		}
-		const leaf = join(path, parts.at(-1)!);
+		const leaf = join(root, name);
 		const stat = lstatSync(leaf);
-		if (!stat.isFile() || stat.nlink !== 1 || !Number.isSafeInteger(stat.size)) throw new Error("Invalid file");
+		const expected = this.record.owned?.find(item => item.name === name);
+		if (!expected || !sameFile(expected.stat, stat) || !stat.isFile() || stat.nlink !== 1 || !Number.isSafeInteger(stat.size)) {
+			throw new Error("Invalid file");
+		}
 		return { path: leaf, stat };
 	}
 

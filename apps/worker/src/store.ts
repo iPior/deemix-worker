@@ -3,9 +3,9 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
-	FileEntrySchema, JobEventSchema, JobSchema, type Job, type JobEvent,
+	FileEntrySchema, JobEventSchema, JobSchema, RelativePathSchema, type Job, type JobEvent,
 } from "@deemix-worker/protocol";
-import type { FileIdentity, StoredFile } from "./files.js";
+import type { FileIdentity, OwnedPath, StoredFile } from "./files.js";
 
 // One row per retained job. Each transition replaces the whole record in one
 // autocommit statement, including the event and any file it announces.
@@ -14,6 +14,7 @@ export interface JobRecord {
 	history: JobEvent[];
 	files: StoredFile[];
 	directory?: FileIdentity;
+	owned?: OwnedPath[];
 	terminalOrder?: number;
 	deleting?: boolean;
 }
@@ -34,6 +35,18 @@ function decode(id: unknown, json: unknown) {
 	JobSchema.parse(job);
 	check(job.jobId === id && Array.isArray(history) && Array.isArray(files));
 	if (directory !== undefined) validateIdentity(directory);
+	const owned = new Map<string, OwnedPath>();
+	if (record.owned !== undefined) {
+		check(Array.isArray(record.owned));
+		for (const item of record.owned) {
+			RelativePathSchema.parse(item.name);
+			validateIdentity(item.stat);
+			const parent = item.name.substring(0, item.name.lastIndexOf("/"));
+			check(!parent || owned.get(parent)?.directory);
+			check(typeof item.directory === "boolean" && !owned.has(item.name));
+			owned.set(item.name, item);
+		}
+	}
 	const paths = new Set<string>();
 	const ids = new Set<string>();
 	let fileIndex = 0;
@@ -55,6 +68,9 @@ function decode(id: unknown, json: unknown) {
 				const { entry, stat } = files[fileIndex++]!;
 				FileEntrySchema.parse(entry);
 				validateIdentity(stat);
+				const output = owned.get(entry.relativePath);
+				check(output && !output.directory && output.stat.ino === stat.ino && output.stat.dev === stat.dev
+					&& output.stat.birthtimeMs === stat.birthtimeMs);
 				check(Number.isFinite(stat.ctimeMs) && Number.isFinite(stat.mtimeMs) && stat.size === entry.size);
 				check(isDeepStrictEqual(event.data, { ...entry, status: "ready" }));
 				check(!ids.has(entry.fileId) && !paths.has(entry.relativePath));
@@ -145,7 +161,21 @@ export class JobStore {
 		return records;
 	}
 
-	save(record: JobRecord) {
+	// Never make an eviction visible unless admission commits with it.
+	save(record: JobRecord, victim?: string) {
+		if (!victim) return this.write(record);
+		this.db.exec("BEGIN");
+		try {
+			this.delete(victim);
+			this.write(record);
+			this.db.exec("COMMIT");
+		} catch (error) {
+			if (this.db.isTransaction) this.db.exec("ROLLBACK");
+			throw error;
+		}
+	}
+
+	private write(record: JobRecord) {
 		this.db.prepare("INSERT INTO jobs(id, state) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET state=excluded.state")
 			.run(record.job.jobId, JSON.stringify(record));
 	}
