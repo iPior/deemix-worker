@@ -1,0 +1,15 @@
+{
+	"name": "@deemix-worker/integration",
+	"private": true,
+	"license": "GPL-3.0-only",
+	"type": "module",
+	"scripts": {
+		"test": "vitest run",
+		"lint": "eslint .",
+		"type-check": "tsc --noEmit"
+	},
+	"devDependencies": {
+		"@deemix-worker/cli": "workspace:*",
+		"@deemix-worker/worker": "workspace:*"
+	}
+}

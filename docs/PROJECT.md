@@ -190,8 +190,9 @@ resume from its last received event.
    individual files, and resumes retained jobs. The local CLI stays separate.
 6. Complete. SQLite restores retained mock jobs, events and manifests.
    [Restart recovery](PROTOCOL.md#recovery) resumes queued work and fails interrupted runs.
-7. Add integration tests covering submission, progress, transfer verification,
-   reconnection, cancellation, and cleanup.
+7. Complete. [Offline integration tests](../README.md#offline-integration-tests)
+   cover submission, progress, transfer verification, reconnection, SQLite
+   restart, cancellation and cleanup with the built worker and CLI.
 8. Add worker Docker packaging and deployment documentation.
 
 ## Open Decisions

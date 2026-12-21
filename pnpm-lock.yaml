@@ -60,6 +60,15 @@ importers:
         specifier: ^12.1.0
         version: 12.1.0
 
+  apps/integration:
+    devDependencies:
+      '@deemix-worker/cli':
+        specifier: workspace:*
+        version: link:../cli
+      '@deemix-worker/worker':
+        specifier: workspace:*
+        version: link:../worker
+
   apps/worker:
     dependencies:
       '@deemix-worker/protocol':
