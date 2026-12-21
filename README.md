@@ -35,6 +35,22 @@ View the original local CLI's options from this repository.
 pnpm --filter deemix-cli start --help
 ```
 
+### Offline integration tests
+
+`pnpm run ci` includes four scenarios that run the built CLI against a mock
+worker on loopback. Each uses a temporary SQLite store, output directory and
+generated token. The tests need no account or running service.
+
+From the root, run the suite or select one scenario by name. Both commands
+build the CLI and worker first. Use `--force` to bypass cached test results.
+
+```bash
+pnpm exec turbo run test --filter=@deemix-worker/integration --force
+pnpm exec turbo run test --filter=@deemix-worker/integration --force -- -t "reconnects"
+```
+
+The other filters are `authenticates`, `rejects corruption` and `cancels`.
+
 ## Run the remote CLI
 
 Follow [Run the worker](#run-the-worker) and enable the [mock jobs](#try-a-simulated-job).
