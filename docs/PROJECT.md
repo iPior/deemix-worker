@@ -97,7 +97,9 @@ upstream fixes remain straightforward to review and integrate.
 - Commander for the CLI.
 - Pino for structured worker logging.
 - Vitest for unit and integration tests.
-- Docker for eventual home-server deployment, after the worker exists.
+- [Docker Compose](DOCKER.md) for one non-root worker on a Linux home server.
+  The worker listens on its bridge IPv4 address. Docker publishes to host
+  loopback and keeps SQLite and file data in one named volume.
 
 SSE is preferred over WebSockets because commands already fit HTTP and progress
 is server-to-client. SSE also provides a simpler reconnect model using event
@@ -193,7 +195,9 @@ resume from its last received event.
 7. Complete. [Offline integration tests](../README.md#offline-integration-tests)
    cover submission, progress, transfer verification, reconnection, SQLite
    restart, cancellation and cleanup with the built worker and CLI.
-8. Add worker Docker packaging and deployment documentation.
+8. Complete. The [Docker guide](DOCKER.md) covers building and operating the
+   worker. A separate [PR smoke test](../README.md#docker-smoke-test) checks
+   Compose startup, persistence, CLI resume and cleanup.
 
 ## Open Decisions
 

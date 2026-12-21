@@ -4,6 +4,11 @@ A remote Deemix worker and command-line client. Run the authenticated worker
 on a home server and use the client to submit a playlist, watch progress and
 receive verified files on your device.
 
+Use the [Docker guide](docs/DOCKER.md) for a single Linux home server. It
+covers the local image build, authenticated checks, persistent volume,
+synthetic CLI transfer, backups and updates. For native setup, see
+[Run the worker](#run-the-worker).
+
 ## Current packages
 
 - `deezer-sdk`: Deezer API and session integration.
@@ -50,6 +55,21 @@ pnpm exec turbo run test --filter=@deemix-worker/integration --force -- -t "reco
 ```
 
 The other filters are `authenticates`, `rejects corruption` and `cancels`.
+
+### Docker smoke test
+
+With Docker Engine and Compose v2 on Linux, run the same check as the
+parallel `docker-smoke` PR job after installing dependencies.
+
+```bash
+pnpm exec turbo run build --filter=@deemix-worker/cli
+node docker/smoke.mjs
+```
+
+It builds a unique local image, checks auth and synthetic progress, recreates
+the worker, resumes the job with the CLI and verifies both fixtures. It removes
+its temporary project, volume, image tag and output directory on exit.
+`pnpm run ci` remains independent of Docker.
 
 ## Run the remote CLI
 

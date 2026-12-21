@@ -1,0 +1,18 @@
+services:
+  worker:
+    image: ${WORKER_IMAGE:-deemix-worker:local}
+    build: .
+    ports:
+      - "127.0.0.1:${WORKER_HOST_PORT:-6595}:6595"
+    environment:
+      WORKER_TOKEN: ${WORKER_TOKEN:?Set WORKER_TOKEN before starting the worker}
+      WORKER_PORT: "6595"
+      WORKER_DATA_DIR: /data
+      WORKER_MOCK_JOBS: ${WORKER_MOCK_JOBS:-false}
+      WORKER_MAX_TRANSFERS: ${WORKER_MAX_TRANSFERS:-3}
+      WORKER_FILE_TTL_SECONDS: ${WORKER_FILE_TTL_SECONDS:-86400}
+    volumes:
+      - worker-data:/data
+
+volumes:
+  worker-data:
