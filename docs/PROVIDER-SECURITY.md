@@ -42,6 +42,11 @@ restores the old transport and diagnostic risks.
 - The SDK returns typed failures with fixed messages. The engine drops raw
   network exceptions, request arguments, provider messages and stacks from
   error reports. Artist and conversion notifications omit artwork URLs.
+  When a display field such as a title or artist contains an HTTP or HTTPS
+  URL, the engine omits that entire field's value in listener messages,
+  stored errors, `errors.txt` and `searched.txt`. Original metadata remains
+  available for tags and successful results. File completion still includes
+  the actual local paths needed by the worker.
   Cancellation and the storage codes `ENOSPC` and `EDQUOT` remain distinguishable.
   The worker adapter publishes progress and completion information through the
   existing queue, which maps failures to protocol errors.

@@ -1,3 +1,4 @@
+import { notify } from "../diagnostics.js";
 import { each } from "async";
 import {
 	type Deezer,
@@ -122,7 +123,7 @@ export async function generateArtistItem(
 		picture_small: artistAPI.picture_small,
 	};
 	if (listener) {
-		listener.send("startAddingArtist", { id: rootArtist.id, name: rootArtist.name });
+		notify(listener, "startAddingArtist", { id: rootArtist.id, name: rootArtist.name });
 	}
 	const artistDiscographyAPI = await dz.gw.get_artist_discography_tabs(id, {
 		limit: 100,
@@ -163,7 +164,7 @@ export async function generateArtistItem(
 	}
 
 	if (listener) {
-		listener.send("finishAddingArtist", { id: rootArtist.id, name: rootArtist.name });
+		notify(listener, "finishAddingArtist", { id: rootArtist.id, name: rootArtist.name });
 	}
 	return albumList;
 }

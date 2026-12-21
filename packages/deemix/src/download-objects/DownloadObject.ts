@@ -1,3 +1,4 @@
+import { notify } from "../diagnostics.js";
 import type { Listener } from "@/types/listener.js";
 
 export class DownloadObject {
@@ -101,7 +102,7 @@ export class DownloadObject {
 		) {
 			this.progress = Math.floor(this.progressNext);
 			if (listener)
-				listener.send("updateQueue", {
+				notify(listener, "updateQueue", {
 					uuid: this.uuid,
 					title: this.title,
 					progress: this.progress,

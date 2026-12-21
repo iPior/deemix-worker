@@ -1,3 +1,4 @@
+import { listenerData } from "../diagnostics.js";
 import { accessSync, constants, type PathLike } from "fs";
 import stream from "stream";
 import { promisify } from "util";
@@ -130,6 +131,7 @@ export function removeDuplicateArtists(artist, artists) {
 }
 
 export function formatListener(key: string, data) {
+	if (data) data = listenerData(data);
 	let message = "";
 
 	switch (key) {

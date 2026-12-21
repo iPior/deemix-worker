@@ -1,3 +1,4 @@
+import { notify } from "../diagnostics.js";
 import { providerHooks, Deezer, TrackFormats, errors as _errors, utils } from "deezer-sdk";
 import {
 	HTTPError,
@@ -181,7 +182,7 @@ export async function getPreferredBitrate(
 		} else if (!falledBack) {
 			falledBack = true;
 			if (listener && uuid) {
-				listener.send("downloadInfo", {
+				notify(listener, "downloadInfo", {
 					uuid,
 					state: "bitrateFallback",
 					data: {

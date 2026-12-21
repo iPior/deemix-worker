@@ -1,3 +1,4 @@
+import { diagnosticFields, notify } from "./diagnostics.js";
 import { each, queue } from "async";
 import { exec } from "child_process";
 import {
@@ -78,7 +79,7 @@ export class Downloader {
 
 	log(data, state) {
 		if (this.listener) {
-			this.listener.send("downloadInfo", {
+			notify(this.listener, "downloadInfo", {
 				uuid: this.downloadObject.uuid,
 				title: this.downloadObject.title,
 				data,
@@ -88,7 +89,7 @@ export class Downloader {
 	}
 
 	warn(data, state, solution) {
-		this.listener.send("downloadWarn", {
+		notify(this.listener, "downloadWarn", {
 			uuid: this.downloadObject.uuid,
 			data,
 			state,
@@ -133,17 +134,17 @@ export class Downloader {
 		}
 
 		if (this.downloadObject.isCanceled) {
-			this.listener.send("currentItemCancelled", {
+			notify(this.listener, "currentItemCancelled", {
 				uuid: this.downloadObject.uuid,
 				title: this.downloadObject.title,
 			});
-			this.listener.send("removedFromQueue", {
+			notify(this.listener, "removedFromQueue", {
 				uuid: this.downloadObject.uuid,
 				title: this.downloadObject.title,
 			});
 		}
 
-		this.listener.send("finishDownload", {
+		notify(this.listener, "finishDownload", {
 			uuid: this.downloadObject.uuid,
 			title: this.downloadObject.title,
 		});
@@ -264,7 +265,7 @@ export class Downloader {
 
 		if (!shouldDownload) {
 			if (this.listener) {
-				this.listener.send("updateQueue", {
+				notify(this.listener, "updateQueue", {
 					uuid: this.downloadObject.uuid,
 					alreadyDownloaded: true,
 					downloadPath: writepath,
@@ -454,7 +455,7 @@ export class Downloader {
 		this.downloadObject.downloaded += 1;
 
 		if (this.listener) {
-			this.listener.send("updateQueue", {
+			notify(this.listener, "updateQueue", {
 				uuid: this.downloadObject.uuid,
 				downloaded: true,
 				downloadPath: String(writepath),
@@ -474,12 +475,11 @@ export class Downloader {
 	) {
 		const { trackAPI } = extraData;
 
-		// Temp metadata to generate logs
-		const itemData = {
+		const itemData = diagnosticFields({
 			id: trackAPI.id,
 			title: trackAPI.title,
 			artist: trackAPI.artist.name,
-		};
+		});
 
 		let result;
 		try {
@@ -564,7 +564,7 @@ export class Downloader {
 			this.downloadObject.errors.push(result.error);
 			if (this.listener) {
 				const error = result.error;
-				this.listener.send("updateQueue", {
+				notify(this.listener, "updateQueue", {
 					uuid: this.downloadObject.uuid,
 					title: this.downloadObject.title,
 					failed: true,
@@ -581,17 +581,18 @@ export class Downloader {
 
 	afterDownloadErrorReport(position, error, itemData = {}) {
 		const { message } = safeFailure(error, "Postprocessing failed");
+		const data = diagnosticFields({ position, ...itemData });
 		this.downloadObject.errors.push({
 			message,
-			data: { position, ...itemData },
+			data,
 			type: "post",
 		});
 		if (this.listener) {
-			this.listener.send("updateQueue", {
+			notify(this.listener, "updateQueue", {
 				uuid: this.downloadObject.uuid,
 				postFailed: true,
 				error: message,
-				data: { position, ...itemData },
+				data,
 				stack: null,
 				type: "post",
 			});
@@ -637,7 +638,8 @@ export class Downloader {
 		// Create searched logfile
 		try {
 			if (this.settings.logSearched && track.searched) {
-				const filename = `${track.data.artist} - ${track.data.title}`;
+				const { artist, title } = diagnosticFields(track.data);
+				const filename = `${artist} - ${title}`;
 				let searchedFile;
 				try {
 					searchedFile = readFileSync(
@@ -697,13 +699,17 @@ export class Downloader {
 			if (!track) continue;
 
 			if (track.error) {
-				if (!track.error.data)
-					track.error.data = { id: "0", title: "Unknown", artist: "Unknown" };
-				errors += `${track.error.data.id} | ${track.error.data.artist} - ${track.error.data.title} | ${track.error.message}\r\n`;
+				const { id, artist, title } = diagnosticFields(
+					track.error.data ?? { id: "0", title: "Unknown", artist: "Unknown" }
+				);
+				const { message } = diagnosticFields(track.error);
+				errors += `${id} | ${artist} - ${title} | ${message}\r\n`;
 			}
 
-			if (track.searched)
-				searched += `${track.data.artist} - ${track.data.title}\r\n`;
+			if (track.searched) {
+				const { artist, title } = diagnosticFields(track.data);
+				searched += `${artist} - ${title}\r\n`;
+			}
 
 			// Save local album artwork
 			try {

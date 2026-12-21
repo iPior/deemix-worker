@@ -1,3 +1,4 @@
+import { notify } from "./diagnostics.js";
 import { providerHooks } from "deezer-sdk";
 import { safeFailure } from "./provider.js";
 import got, { HTTPError, ReadError, TimeoutError } from "got";
@@ -189,7 +190,7 @@ export async function streamTrack(writepath, track, downloadObject, listener) {
 				downloadObject.updateProgress(listener);
 			}
 			if (listener) {
-				listener.send("downloadInfo", {
+				notify(listener, "downloadInfo", {
 					uuid: downloadObject.uuid,
 					title: downloadObject.title,
 					data: itemData,

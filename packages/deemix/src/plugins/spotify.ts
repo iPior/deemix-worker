@@ -1,3 +1,4 @@
+import { notify } from "../diagnostics.js";
 import { Collection, Convertable } from "@/download-objects/Collection.js";
 import { generateAlbumItem } from "@/download-objects/generateAlbumItem.js";
 import { generateTrackItem } from "@/download-objects/generateTrackItem.js";
@@ -595,7 +596,7 @@ export default class SpotifyPlugin extends BasePlugin {
 
 		const collection = [];
 		if (listener)
-			listener.send("startConversion", {
+			notify(listener, "startConversion", {
 				uuid: downloadObject.uuid,
 				title: downloadObject.title,
 			});
@@ -673,7 +674,7 @@ export default class SpotifyPlugin extends BasePlugin {
 				) {
 					conversion = Math.round(conversionNext);
 					if (listener)
-						listener.send("updateQueue", {
+						notify(listener, "updateQueue", {
 							uuid: downloadObject.uuid,
 							title: downloadObject.title,
 							conversion,
@@ -696,7 +697,7 @@ export default class SpotifyPlugin extends BasePlugin {
 
 		const returnCollection = new Collection(downloadObject.toDict());
 		if (listener)
-			listener.send("finishConversion", {
+			notify(listener, "finishConversion", {
 				uuid: returnCollection.uuid,
 				title: returnCollection.title,
 			});
