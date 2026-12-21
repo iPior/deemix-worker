@@ -22,7 +22,6 @@
 !packages/deezer-sdk/tsconfig.json
 !packages/deezer-sdk/src/**/*.ts
 **/*.test.ts
-**/node_modules
-**/.agents
-**/.claude
-**/.codex
+**/node_modules/**
+**/.*
+**/.*/**
