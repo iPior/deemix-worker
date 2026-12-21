@@ -80,7 +80,8 @@ export function proxy(origin: () => string, output: string, fault?: Fault) {
 		const upstream = request(origin() + url, { method, headers, agent: false }, reply => {
 			reply.on("error", () => response.destroy());
 			relay(reply, response, call).catch(error => {
-				errors.push(error);
+				// Forced teardown can abort the worker stream while we read a frame.
+				if (server.listening) errors.push(error);
 				response.destroy();
 			});
 		});
