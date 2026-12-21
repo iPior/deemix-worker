@@ -1,3 +1,4 @@
+import { providerHooks } from "deezer-sdk";
 import got from "got";
 import { CookieJar } from "tough-cookie";
 import { USER_AGENT_HEADER } from "./index.js";
@@ -21,7 +22,7 @@ export async function getDeezerAccessTokenFromEmailPassword(email, password) {
 				password,
 				hash,
 			},
-			https: { rejectUnauthorized: false },
+			hooks: providerHooks("https://api.deezer.com"),
 			headers: { "User-Agent": USER_AGENT_HEADER },
 		});
 		const responseData = (await response.json()) as { access_token?: string };
@@ -43,14 +44,14 @@ export async function getDeezerArlFromAccessToken(accessToken) {
 				Authorization: `Bearer ${accessToken}`,
 				"User-Agent": USER_AGENT_HEADER,
 			},
-			https: { rejectUnauthorized: false },
+			hooks: providerHooks("https://api.deezer.com"),
 			cookieJar,
 		});
 		const response = got.get(
 			"https://www.deezer.com/ajax/gw-light.php?method=user.getArl&input=3&api_version=1.0&api_token=null",
 			{
 				headers: { "User-Agent": USER_AGENT_HEADER },
-				https: { rejectUnauthorized: false },
+				hooks: providerHooks("https://www.deezer.com"),
 				cookieJar,
 			}
 		);

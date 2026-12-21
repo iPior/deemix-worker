@@ -1,4 +1,5 @@
 import got from "got";
+import { providerHooks } from "./transport.js";
 import { CookieJar } from "tough-cookie";
 import {
 	APIError,
@@ -28,7 +29,7 @@ export class API {
 	}
 
 	async call(endpoint: string, args: APIArgs = {}): Promise<unknown> {
-		if (this.access_token) args["access_token"] = this.access_token;
+		if (this.access_token) args = { ...args, access_token: this.access_token };
 
 		let response;
 		try {
@@ -37,13 +38,10 @@ export class API {
 					searchParams: args,
 					cookieJar: this.cookieJar,
 					headers: this.httpHeaders,
-					https: {
-						rejectUnauthorized: false,
-					},
+					hooks: providerHooks("https://api.deezer.com"),
 				})
 				.json();
 		} catch (e) {
-			console.error("[ERROR] deezer.api", endpoint, args, e.name, e.message);
 			if (
 				[
 					"ECONNABORTED",
@@ -56,55 +54,34 @@ export class API {
 				await new Promise((resolve) => setTimeout(resolve, 2000)); // sleep(2000ms)
 				return this.call(endpoint, args);
 			}
-			throw new APIError(`${endpoint} ${args}:: ${e.name}: ${e.message}`);
+			throw new APIError("Deezer API request failed");
 		}
 
-		if (response.error) {
-			if (response.error.code) {
-				if ([4, 700].indexOf(response.error.code) !== -1) {
-					await new Promise((resolve) => setTimeout(resolve, 5000)); // sleep(5000ms)
-					return await this.call(endpoint, args);
-				}
-				if (response.error.code === 100)
-					throw new ItemsLimitExceededException(
-						`ItemsLimitExceededException: ${endpoint} ${
-							response.error.message || ""
-						}`
-					);
-				if (response.error.code === 200)
-					throw new PermissionException(
-						`PermissionException: ${endpoint} ${response.error.message || ""}`
-					);
-				if (response.error.code === 300)
-					throw new InvalidTokenException(
-						`InvalidTokenException: ${endpoint} ${response.error.message || ""}`
-					);
-				if (response.error.code === 500)
-					throw new WrongParameterException(
-						`ParameterException: ${endpoint} ${response.error.message || ""}`
-					);
-				if (response.error.code === 501)
-					throw new MissingParameterException(
-						`MissingParameterException: ${endpoint} ${
-							response.error.message || ""
-						}`
-					);
-				if (response.error.code === 600)
-					throw new InvalidQueryException(
-						`InvalidQueryException: ${endpoint} ${response.error.message || ""}`
-					);
-				if (response.error.code === 800)
-					throw new DataException(
-						`DataException: ${endpoint} ${response.error.message || ""}`
-					);
-				if (response.error.code === 901)
-					throw new IndividualAccountChangedNotAllowedException(
-						`IndividualAccountChangedNotAllowedException: ${endpoint} ${
-							response.error.message || ""
-						}`
-					);
+		if (response?.error) {
+			switch (response.error.code) {
+				case 4:
+				case 700:
+					await new Promise((resolve) => setTimeout(resolve, 5000));
+					return this.call(endpoint, args);
+				case 100:
+					throw new ItemsLimitExceededException("Item limit exceeded");
+				case 200:
+					throw new PermissionException("Permission denied");
+				case 300:
+					throw new InvalidTokenException("Invalid access token");
+				case 500:
+					throw new WrongParameterException("Invalid parameter");
+				case 501:
+					throw new MissingParameterException("Missing parameter");
+				case 600:
+					throw new InvalidQueryException("Invalid query");
+				case 800:
+					throw new DataException("Data unavailable");
+				case 901:
+					throw new IndividualAccountChangedNotAllowedException("Account change denied");
+				default:
+					throw new APIError("Deezer API request rejected");
 			}
-			throw new APIError(response.error);
 		}
 
 		return response;
@@ -114,7 +91,9 @@ export class API {
 
 	async getTrack(song_id: string | number): Promise<DeezerTrack> {
 		const response = await this.call(`track/${song_id}`);
-		return trackSchema.parse(response);
+		const track = trackSchema.safeParse(response);
+		if (!track.success) throw new DataException("Invalid track response");
+		return track.data;
 	}
 
 	getTrackByISRC(isrc: string): Promise<DeezerTrack> {

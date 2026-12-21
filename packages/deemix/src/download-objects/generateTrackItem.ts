@@ -16,8 +16,8 @@ export async function generateTrackItem(
 	if (String(id).startsWith("isrc") || (typeof id === "number" && id > 0)) {
 		try {
 			deezerTrack = await dz.api.getTrack(id);
-		} catch (e) {
-			throw new GenerationError(`https://deezer.com/track/${id}`, e.message);
+		} catch {
+			throw new GenerationError(`https://deezer.com/track/${id}`, "Metadata lookup failed");
 		}
 
 		// Check if is an isrc: url

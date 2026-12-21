@@ -12,7 +12,9 @@ export class GenerationError extends DeemixError {
 
 	constructor(link: string, message: string) {
 		super(message);
-		this.link = link;
+		// Retain only canonical, public item links in diagnostics.
+		const publicItem = /^https:\/\/(?:deezer\.com|open\.spotify\.com)\/(?:track|album|playlist|artist)\/(?:[0-9]+|[a-zA-Z0-9]{22})$/;
+		this.link = publicItem.test(link) ? link : "";
 		this.name = "GenerationError";
 	}
 }
@@ -133,7 +135,11 @@ export const ErrorMessages = {
 
 export class DownloadFailed extends DownloadError {
 	errid: keyof typeof ErrorMessages;
-	track: Track;
+	#track: Track;
+
+	get track() {
+		return this.#track;
+	}
 
 	constructor(errid: keyof typeof ErrorMessages, track?: Track) {
 		super();
@@ -141,7 +147,7 @@ export class DownloadFailed extends DownloadError {
 		this.errid = errid;
 		this.message = ErrorMessages[errid];
 		this.name = "DownloadFailed";
-		this.track = track;
+		this.#track = track;
 	}
 }
 

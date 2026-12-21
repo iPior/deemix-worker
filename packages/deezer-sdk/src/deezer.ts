@@ -2,6 +2,7 @@ import { API } from "./api.js";
 import { DeezerError, WrongGeolocation, WrongLicense } from "./errors.js";
 import { GW } from "./gw.js";
 import got from "got";
+import { providerHooks, providerUrl } from "./transport.js";
 import { Cookie, CookieJar } from "tough-cookie";
 import type { User } from "./types.js";
 
@@ -51,9 +52,7 @@ export class Deezer {
 			.post("https://www.deezer.com/ajax/action.php", {
 				headers: this.httpHeaders,
 				cookieJar: this.cookieJar,
-				https: {
-					rejectUnauthorized: false,
-				},
+				hooks: providerHooks("https://www.deezer.com"),
 				form: {
 					type: "login",
 					mail: email,
@@ -62,7 +61,10 @@ export class Deezer {
 					reCaptchaToken,
 				},
 			})
-			.text();
+			.text()
+			.catch(() => {
+				throw new DeezerError("Login request failed");
+			});
 
 		// Check if user logged in
 		if (login.indexOf("success") === -1) {
@@ -83,14 +85,15 @@ export class Deezer {
 		const cookie_obj = new Cookie({
 			key: "arl",
 			value: arl.trim(),
-			domain: ".deezer.com",
+			secure: true,
 			path: "/",
 			httpOnly: true,
 		});
-		await this.cookieJar.setCookie(
-			cookie_obj.toString(),
-			"https://www.deezer.com"
-		);
+		try {
+			await this.cookieJar.setCookie(cookie_obj, "https://www.deezer.com");
+		} catch {
+			throw new DeezerError("Invalid session cookie");
+		}
 
 		const userData = await this.gw.get_user_data();
 		// Check if user logged in
@@ -184,16 +187,14 @@ export class Deezer {
 			throw new WrongLicense(format);
 
 		let response;
-		const result: (DeezerError | null)[] = [];
+		const result: (DeezerError | string | null)[] = [];
 
 		try {
 			response = await got
 				.post("https://media.deezer.com/v1/get_url", {
 					headers: this.httpHeaders,
 					cookieJar: this.cookieJar,
-					https: {
-						rejectUnauthorized: false,
-					},
+					hooks: providerHooks("https://media.deezer.com"),
 					json: {
 						license_token: this.currentUser.license_token,
 						media: [
@@ -210,17 +211,17 @@ export class Deezer {
 			return [];
 		}
 
-		if (response.data.length) {
+		if (Array.isArray(response?.data)) {
 			response.data.forEach((data) => {
-				if (data.errors) {
+				if (data.errors?.length) {
 					if (data.errors[0].code === 2002) {
 						result.push(new WrongGeolocation(this.currentUser?.country));
 					} else {
-						result.push(new DeezerError(JSON.stringify(response)));
+						result.push(new DeezerError("Media request rejected"));
 					}
-				}
-				if (data.media) result.push(data.media[0].sources[0].url);
-				else result.push(null);
+				} else if (data.media) {
+					result.push(providerUrl(data.media[0].sources[0].url).href);
+				} else result.push(null);
 			});
 		}
 		return result;

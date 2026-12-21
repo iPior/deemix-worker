@@ -8,7 +8,7 @@ import {
 	type APITrack,
 } from "deezer-sdk";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
-import { HTTPError } from "got";
+import { safeFailure } from "./provider.js";
 import { tmpdir } from "os";
 import { streamTrack } from "./decryption.js";
 import { Collection } from "./download-objects/Collection.js";
@@ -195,7 +195,7 @@ export class Downloader {
 			if (e.name === "MD5NotFound") {
 				throw new DownloadFailed("notLoggedIn");
 			}
-			throw e;
+			throw safeFailure(e, "Metadata lookup failed");
 		}
 
 		if (this.downloadObject.isCanceled) throw new DownloadCanceled();
@@ -228,8 +228,7 @@ export class Downloader {
 			if (e.name === "TrackNot360") {
 				throw new DownloadFailed("no360RA");
 			}
-			console.error(e);
-			throw e;
+			throw safeFailure(e, "Bitrate lookup failed");
 		}
 		track.bitrate = selectedFormat;
 		track.album.bitrate = selectedFormat;
@@ -445,13 +444,7 @@ export class Downloader {
 		// Download the track
 		track.downloadURL = track.urls[formatsName[track.bitrate]];
 		if (!track.downloadURL) throw new DownloadFailed("notAvailable", track);
-		try {
-			await streamTrack(writepath, track, this.downloadObject, this.listener);
-		} catch (e) {
-			if (e instanceof HTTPError)
-				throw new DownloadFailed("notAvailable", track);
-			throw e;
-		}
+		await streamTrack(writepath, track, this.downloadObject, this.listener);
 
 		if (!track.local) {
 			tagTrack(extension, writepath, track, this.settings.tags);
@@ -538,11 +531,10 @@ export class Downloader {
 						}
 					}
 					e.errid += "NoAlternative";
-					e.message = ErrorMessages[e.errid];
 				}
 				result = {
 					error: {
-						message: e.message,
+						message: ErrorMessages[e.errid],
 						errid: e.errid,
 						data: itemData,
 						type: "track",
@@ -553,9 +545,8 @@ export class Downloader {
 			} else {
 				result = {
 					error: {
-						message: e.message,
+						message: safeFailure(e, "Track download failed").message,
 						data: itemData,
-						stack: String(e.stack),
 						type: "track",
 					},
 				};
@@ -580,7 +571,7 @@ export class Downloader {
 					data: error.data,
 					error: error.message,
 					errid: error.errid || null,
-					stack: error.stack || null,
+					stack: null,
 					type: error.type,
 				});
 			}
@@ -589,9 +580,9 @@ export class Downloader {
 	}
 
 	afterDownloadErrorReport(position, error, itemData = {}) {
+		const { message } = safeFailure(error, "Postprocessing failed");
 		this.downloadObject.errors.push({
-			message: error.message,
-			stack: String(error.stack),
+			message,
 			data: { position, ...itemData },
 			type: "post",
 		});
@@ -599,9 +590,9 @@ export class Downloader {
 			this.listener.send("updateQueue", {
 				uuid: this.downloadObject.uuid,
 				postFailed: true,
-				error: error.message,
+				error: message,
 				data: { position, ...itemData },
-				stack: error.stack,
+				stack: null,
 				type: "post",
 			});
 		}

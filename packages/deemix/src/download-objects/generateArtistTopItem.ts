@@ -13,11 +13,10 @@ export async function generateArtistTopItem(
 	let artistAPI: Partial<APIArtist>;
 	try {
 		artistAPI = await dz.api.get_artist(id);
-	} catch (e) {
-		console.trace(e);
+	} catch {
 		throw new GenerationError(
 			`https://deezer.com/artist/${id}/top_track`,
-			e.message
+			"Metadata lookup failed"
 		);
 	}
 

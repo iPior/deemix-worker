@@ -1,4 +1,5 @@
 import got from "got";
+import { providerHooks } from "./transport.js";
 import {
 	map_artist_album,
 	map_user_track,
@@ -102,18 +103,15 @@ export class GW {
 		let result_json;
 		try {
 			result_json = await got
-				.post("http://www.deezer.com/ajax/gw-light.php", {
+				.post("https://www.deezer.com/ajax/gw-light.php", {
 					searchParams: p,
 					json: args,
 					cookieJar: this.cookieJar,
 					headers: this.httpHeaders,
-					https: {
-						rejectUnauthorized: false,
-					},
+					hooks: providerHooks("https://www.deezer.com"),
 				})
 				.json();
 		} catch (e) {
-			console.error("[ERROR] deezer.gw", method, args, e.name, e.message);
 			if (
 				[
 					"ECONNABORTED",
@@ -126,7 +124,7 @@ export class GW {
 				await new Promise((resolve) => setTimeout(resolve, 2000)); // sleep(2000ms)
 				return this.api_call(method, args, params);
 			}
-			throw new GWAPIError(`${method} ${args}:: ${e.name}: ${e.message}`);
+			throw new GWAPIError();
 		}
 		if (result_json.error.length || Object.keys(result_json.error).length) {
 			if (
@@ -144,7 +142,7 @@ export class GW {
 				});
 				return this.api_call(method, args, params);
 			}
-			throw new GWAPIError(JSON.stringify(result_json.error));
+			throw new GWAPIError();
 		}
 		if (!this.api_token && method === "deezer.getUserData")
 			this.api_token = result_json.results.checkForm;

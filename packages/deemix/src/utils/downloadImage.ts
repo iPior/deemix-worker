@@ -1,3 +1,5 @@
+import { providerHooks } from "deezer-sdk";
+import { safeFailure } from "../provider.js";
 import {
 	createWriteStream,
 	existsSync,
@@ -36,7 +38,7 @@ export async function downloadImage(
 	const downloadStream = got
 		.stream(url, {
 			headers: { "User-Agent": USER_AGENT_HEADER },
-			https: { rejectUnauthorized: false },
+			hooks: providerHooks(url),
 		})
 		.on("data", function () {
 			clearTimeout(timeout);
@@ -55,7 +57,7 @@ export async function downloadImage(
 	try {
 		await pipeline(downloadStream, fileWriterStream);
 	} catch (e) {
-		unlinkSync(path);
+		if (existsSync(path)) unlinkSync(path);
 		if (e instanceof HTTPError) {
 			if (url.includes("images.dzcdn.net")) {
 				const urlBase = url.slice(0, url.lastIndexOf("/") + 1);
@@ -87,8 +89,9 @@ export async function downloadImage(
 		) {
 			return downloadImage(url, path, overwrite);
 		}
-		console.trace(e);
-		throw e;
+		throw safeFailure(e, "Artwork download failed");
+	} finally {
+		clearTimeout(timeout);
 	}
 	return path;
 }
