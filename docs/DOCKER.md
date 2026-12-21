@@ -104,33 +104,55 @@ and SQLite locking. Never scale the worker or share its volume with another
 writer. Protect backups as private data. They contain playlist URLs, job
 metadata and file contents. Save the token separately.
 
-Before an update, stop the worker and capture the whole volume, including
-SQLite journals and payloads. This example creates a private archive on the
-host. Check the command succeeded and inspect the archive before proceeding.
+Before an update, use the stopped worker container to copy the entire
+volume, including SQLite journals and payloads, to a private archive. Run
+this block before `docker compose down`. If the container is already gone,
+confirm the original project and volume, then recreate the stopped container
+with `docker compose create --no-build --pull never worker`.
 
 ```bash
-docker compose stop
-backup=$(mktemp "$HOME/worker-backup.XXXXXXXX")
-docker compose run --rm --no-deps --pull never -T worker tar -C /data -cf - . > "$backup"
-tar -tf "$backup"
+(
+  set -eu
+  docker compose stop worker
+  container=$(docker compose ps -aq worker)
+  if [[ -z $container || $(docker inspect -f '{{.State.Running}}' "$container") != false ]]; then
+    echo 'Expected one stopped worker container.' >&2
+    exit 1
+  fi
+  backup=$(mktemp "$HOME/worker-backup.XXXXXXXX")
+  trap 'echo "Backup failed. Keep the original volume." >&2; rm -- "$backup"' EXIT
+  docker cp "$container:/data/." - > "$backup"
+  test -s "$backup"
+  tar -tvf "$backup"
+  trap - EXIT
+  printf 'Backup saved to %s\n' "$backup"
+)
 ```
 
+**Only proceed after the block prints the backup path and you confirm the
+listing contains the expected data.** Look for `deemix-worker/jobs.sqlite`
+and any retained job files. A volume used only for health checks may be
+empty. On failure, keep the worker stopped and resolve the error first.
+
 Keep the previous image tag. With the updated source in the same checkout,
-build a new tag, then start it with the same settings. Keep the new tag in
+build a new tag and start it with the same settings. Keep the new tag in
 your environment for future commands.
 
 ```bash
 export WORKER_IMAGE="deemix-worker:$(git rev-parse --short HEAD)"
-docker build -t "$WORKER_IMAGE" .
-docker compose up --no-build --pull never --wait --wait-timeout 60
+docker build -t "$WORKER_IMAGE" . &&
+  docker compose up --no-build --pull never --wait --wait-timeout 60
 ```
 
 Repeat the health check. For rollback, stop the worker and select the
-previous tag with `WORKER_IMAGE`. Only reuse the existing volume if the older
+previous tag with `WORKER_IMAGE`. Only reuse the original volume if the older
 version supports that store. Otherwise keep it intact and use a separate
-project and fresh volume. A restored copy can have different file identities,
-so retained transfers may fail verification or cleanup. Rollback cannot
-recover removed bytes. See [restart recovery](../README.md#keep-jobs-across-restarts).
+project and fresh volume. The worker checks filesystem identities recorded
+in SQLite. Restoring the archive can change those identities even when the
+bytes match. A job can remain visible while file requests return 404 or
+cleanup fails. Keep the original volume for resumable transfers. Rollback
+cannot recover removed bytes. See
+[restart recovery](../README.md#keep-jobs-across-restarts).
 
 Queued jobs resume in order. Interrupted running jobs fail with published
 files still available. Unacknowledged terminal jobs expire after 24 hours by
