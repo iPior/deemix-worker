@@ -1,0 +1,177 @@
+# Run the worker on a Linux home server
+
+Use one worker per data volume. The default service exposes authenticated
+health checks only. Mock mode adds jobs and transfers with synthetic bytes.
+Live downloads are disabled.
+
+## Build and start
+
+Run these Bash commands at the repository root with a local Docker Engine
+and Compose v2. The build uses Node 24 Debian slim and the pnpm version
+pinned in `package.json`. It needs registry access for the base image and npm
+dependencies. The server needs no host Node installation.
+
+```bash
+docker build -t deemix-worker:local .
+read -rs -p 'Worker token: ' WORKER_TOKEN && echo
+export WORKER_TOKEN
+docker compose up --no-build --pull never --wait --wait-timeout 60
+docker compose ps
+```
+
+Use a long random token from a password manager. See the
+[worker settings](../README.md#run-the-worker) for the accepted format.
+Keep the same shell and project directory for the following commands.
+Compose needs the token whenever it reads the configuration, including for
+`stop`. Keep it out of build arguments, source control, shell history and
+logs. Docker operators can read the runtime environment with `docker inspect`
+or see the value in rendered `docker compose config` output. Use
+`docker compose config --quiet` for validation.
+
+The container runs as `node` (UID/GID 1000). At startup it selects the single
+non-loopback IPv4 address on the Compose bridge. Use the supplied network
+configuration. Host networking or multiple interfaces can expose the service
+or prevent startup. The worker still rejects wildcard addresses.
+
+| Compose variable | Default | Effect |
+| --- | --- | --- |
+| `WORKER_TOKEN` | Required | Shared bearer credential for health, jobs and files |
+| `WORKER_HOST_PORT` | `6595` | Host loopback port, for example `export WORKER_HOST_PORT=7654` before startup |
+| `WORKER_MOCK_JOBS` | `false` | Only `true` enables synthetic jobs |
+| `WORKER_MAX_TRANSFERS` | `3` | Positive integer limiting parallel file responses |
+| `WORKER_FILE_TTL_SECONDS` | `86400` | Positive integer giving terminal job retention in seconds |
+| `WORKER_IMAGE` | `deemix-worker:local` | Local image tag to start |
+
+Compose fixes `WORKER_PORT=6595` inside the container and mounts the
+project's `worker-data` volume at `WORKER_DATA_DIR=/data`. After changing
+settings, repeat `docker compose up` with the flags above to recreate the
+container. A simple restart retains the old configuration.
+
+## Check health and try a job
+
+```bash
+server="http://127.0.0.1:${WORKER_HOST_PORT:-6595}"
+printf 'Authorization: Bearer %s\n' "$WORKER_TOKEN" |
+  curl --fail --silent --show-error --header @- "$server/health"
+echo
+```
+
+Expect HTTP 200 and `{"status":"ok"}`. A missing or incorrect token returns
+401. The built-in Docker health check also authenticates. For startup
+failures, check `docker compose logs worker`, the token format, host port,
+network and volume permissions.
+
+Enable mock jobs explicitly.
+
+```bash
+export WORKER_MOCK_JOBS=true
+docker compose up --no-build --pull never --wait --wait-timeout 60
+```
+
+On the same host, run the [remote CLI](../apps/cli/README.md) from a checkout
+with Node 24 and pnpm. Use an empty output directory.
+
+```bash
+pnpm install --frozen-lockfile
+pnpm exec turbo run build --filter=@deemix-worker/cli
+output=$(mktemp -d)
+DEEMIX_WORKER_TOKEN="$WORKER_TOKEN" node apps/cli/bin/deemix-worker.js download \
+  --server "$server" --output "$output" --bitrate flac \
+  https://www.deezer.com/playlist/123456
+ls -l "$output"
+```
+
+Expect progress, two verified 512 KiB files and deletion of the finished job.
+To resume an interrupted transfer, use the same output path and job ID with
+[`resume`](../apps/cli/README.md#resume-or-cancel). To disable job routes,
+`unset WORKER_MOCK_JOBS` and repeat the startup command.
+
+## Stop, back up and update
+
+```bash
+docker compose stop
+# Restart with the same settings and volume
+docker compose up --no-build --pull never --wait --wait-timeout 60
+```
+
+Stop sends SIGTERM. `docker compose down` also removes the container and
+network. The volume survives both operations. **Avoid `down --volumes`**
+and volume pruning. Changing the project name or directory can select a
+different volume. Keep the same Compose project across updates.
+
+Use trusted local storage with Unix permissions, stable file identities
+and SQLite locking. Never scale the worker or share its volume with another
+writer. Protect backups as private data. They contain playlist URLs, job
+metadata and file contents. Save the token separately.
+
+Before an update, use the stopped worker container to copy the entire
+volume, including SQLite journals and payloads, to a private archive. Run
+this block before `docker compose down`. If the container is already gone,
+confirm the original project and volume, then recreate the stopped container
+with `docker compose create --no-build --pull never worker`.
+
+```bash
+(
+  set -eu
+  docker compose stop worker
+  container=$(docker compose ps -aq worker)
+  if [[ -z $container || $(docker inspect -f '{{.State.Running}}' "$container") != false ]]; then
+    echo 'Expected one stopped worker container.' >&2
+    exit 1
+  fi
+  backup=$(mktemp "$HOME/worker-backup.XXXXXXXX")
+  trap 'echo "Backup failed. Keep the original volume." >&2; rm -- "$backup"' EXIT
+  docker cp "$container:/data/." - > "$backup"
+  test -s "$backup"
+  tar -tvf "$backup"
+  trap - EXIT
+  printf 'Backup saved to %s\n' "$backup"
+)
+```
+
+**Only proceed after the block prints the backup path and you confirm the
+listing contains the expected data.** Look for `deemix-worker/jobs.sqlite`
+and any retained job files. A volume used only for health checks may be
+empty. On failure, keep the worker stopped and resolve the error first.
+
+Keep the previous image tag. With the updated source in the same checkout,
+build a new tag and start it with the same settings. Keep the new tag in
+your environment for future commands.
+
+```bash
+export WORKER_IMAGE="deemix-worker:$(git rev-parse --short HEAD)"
+docker build -t "$WORKER_IMAGE" . &&
+  docker compose up --no-build --pull never --wait --wait-timeout 60
+```
+
+Repeat the health check. For rollback, stop the worker and select the
+previous tag with `WORKER_IMAGE`. Only reuse the original volume if the older
+version supports that store. Otherwise keep it intact and use a separate
+project and fresh volume. The worker checks filesystem identities recorded
+in SQLite. Restoring the archive can change those identities even when the
+bytes match. A job can remain visible while file requests return 404 or
+cleanup fails. Keep the original volume for resumable transfers. Rollback
+cannot recover removed bytes. See
+[restart recovery](../README.md#keep-jobs-across-restarts).
+
+Queued jobs resume in order. Interrupted running jobs fail with published
+files still available. Unacknowledged terminal jobs expire after 24 hours by
+default, including downtime. Lowering the TTL can shorten existing retention.
+Up to 100 jobs are retained. If storage or cleanup fails, stop other writers,
+check free space and confirm UID 1000 owns and can write `/data` and its
+private `deemix-worker` directory. Back up before repair. Avoid recursively
+changing permissions or replacing files under a running worker.
+
+## Network access
+
+Docker publishes plain HTTP on host `127.0.0.1` by default. Keep the bridge
+private and restrict host ingress with a firewall. For access from another
+device, explicitly expose a TLS reverse proxy on a trusted private interface
+and forward to the host loopback port. Keep the worker off the public
+internet. Use the proxy's HTTPS origin in the CLI.
+
+Forward `Authorization` without logging it. Disable buffering for server-sent
+events, allow long-lived streams and forward `Last-Event-ID` on reconnects.
+Pass through `Range`, `Content-Range`, `Content-Length` and 206 responses.
+Avoid caching or transforming file bytes. Clients behind the same proxy
+share the worker's 60 requests per minute per direct client IP.

@@ -1,0 +1,27 @@
+# Only the worker, its workspace dependencies and build inputs.
+**
+!LICENSE.txt
+!README.md
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!turbo.json
+!docker/worker.mjs
+!apps/worker/package.json
+!apps/worker/tsconfig.json
+!apps/worker/tsconfig.build.json
+!apps/worker/src/**/*.ts
+!packages/protocol/package.json
+!packages/protocol/tsconfig.json
+!packages/protocol/src/**/*.ts
+!packages/deemix/package.json
+!packages/deemix/tsconfig.json
+!packages/deemix/src/**/*.ts
+!packages/deemix/src/utils/blowfish.cjs
+!packages/deezer-sdk/package.json
+!packages/deezer-sdk/tsconfig.json
+!packages/deezer-sdk/src/**/*.ts
+**/*.test.ts
+**/node_modules/**
+**/.*
+**/.*/**
