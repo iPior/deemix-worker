@@ -4,9 +4,17 @@ import fs from "fs";
 import Track from "./types/Track.js";
 import type { Tags } from "@/types/Settings.js";
 
+// ID3Writer consumes the entire ArrayBuffer. Small files can share a pool
+// with unrelated data, so expose only the bytes in the file's view.
+function readTagInput(path: string) {
+	const { buffer, byteOffset, byteLength } = fs.readFileSync(path);
+	return byteLength === buffer.byteLength
+		? buffer
+		: buffer.slice(byteOffset, byteOffset + byteLength);
+}
+
 function tagID3(path: string, track: Track, save: Tags) {
-	const songBuffer = fs.readFileSync(path);
-	const writer = new ID3Writer(songBuffer.buffer);
+	const writer = new ID3Writer(readTagInput(path));
 
 	if (save.title) writer.setFrame("TIT2", track.title);
 
@@ -140,11 +148,11 @@ function tagID3(path: string, track: Track, save: Tags) {
 	// }
 
 	if (save.cover && track.album.embeddedCoverPath) {
-		const coverArrayBuffer = fs.readFileSync(track.album.embeddedCoverPath);
-		if (coverArrayBuffer.length !== 0) {
+		const coverArrayBuffer = readTagInput(track.album.embeddedCoverPath);
+		if (coverArrayBuffer.byteLength !== 0) {
 			writer.setFrame("APIC", {
 				type: 3,
-				data: coverArrayBuffer.buffer,
+				data: coverArrayBuffer,
 				description: "cover",
 				useUnicodeEncoding: save.coverDescriptionUTF8,
 			});
