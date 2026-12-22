@@ -15,6 +15,7 @@ interface WorkerOptions {
 	jobs?: JobRepository;
 	runner?: JobRunner;
 	dataDir?: string;
+	provider?: boolean;
 	maxTransfers?: number;
 	ttlSeconds?: number;
 	logStream?: { write(message: string): void };
@@ -42,7 +43,7 @@ function authorized(request: FastifyRequest, expected: Buffer) {
 }
 
 export function buildApp({
-	token, jobs = new InMemoryJobRepository(), runner, logStream, dataDir, maxTransfers = 3, ttlSeconds,
+	token, jobs = new InMemoryJobRepository(), runner, logStream, dataDir, provider, maxTransfers = 3, ttlSeconds,
 }: WorkerOptions) {
 	const expected = Buffer.from(token);
 
@@ -104,7 +105,7 @@ export function buildApp({
 
 	app.get("/health", () => ({ status: "ok" }));
 	if (runner) {
-		const queue = new JobQueue(jobs, runner, dataDir, ttlSeconds, false);
+		const queue = new JobQueue(jobs, runner, dataDir, ttlSeconds, false, provider);
 		// Don't consume queued jobs if the port can't bind. Injected requests
 		// exercise the same path without starting an HTTP listener.
 		app.addHook("onListen", async () => queue.advance());

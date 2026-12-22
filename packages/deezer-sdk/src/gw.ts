@@ -82,7 +82,7 @@ export class GW {
 	cookieJar: any;
 	api_token: any;
 
-	constructor(cookieJar, headers) {
+	constructor(cookieJar, headers, private readonly onLoggedOut?: () => void) {
 		this.httpHeaders = headers;
 		this.cookieJar = cookieJar;
 		this.api_token = null;
@@ -144,8 +144,10 @@ export class GW {
 			}
 			throw new GWAPIError();
 		}
-		if (!this.api_token && method === "deezer.getUserData")
-			this.api_token = result_json.results.checkForm;
+		if (method === "deezer.getUserData") {
+			if (result_json.results.USER?.USER_ID === 0) this.onLoggedOut?.();
+			if (!this.api_token) this.api_token = result_json.results.checkForm;
+		}
 		return result_json.results;
 	}
 

@@ -168,3 +168,12 @@ test("rejects a cleartext signed media URL returned by the provider", async () =
 	dz.currentUser = { license_token: secret };
 	await safeFailure(dz.get_track_url(secret, "MP3_128"), errors.DeezerError);
 });
+
+test("an anonymous gateway token refresh invalidates a previously authenticated session", async () => {
+	const dz = new Deezer();
+	dz.loggedIn = true;
+	dz.currentUser = { id: 1, license_token: secret };
+	response = { error: [], results: { USER: { USER_ID: 0 } } };
+	await dz.gw.get_user_data();
+	expect(dz.loggedIn).toBe(false);
+});

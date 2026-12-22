@@ -1,8 +1,8 @@
 # Provider security review
 
 Phase 9 covers outbound traffic from `deezer-sdk` and `deemix`, including the
-legacy local CLI's provider integrations. The worker still has no provider
-session configuration. Its job routes require explicit mock mode. The worker's
+legacy local CLI's provider integrations. Phase 10 adds an offline worker authentication
+path. The shipped worker still requires explicit mock mode for job routes. The worker's
 bearer token authenticates the remote CLI and must never double as a provider
 credential. The CLI's loopback HTTP policy is unchanged.
 
@@ -85,20 +85,115 @@ The remaining two findings require follow-up. This check excludes development
 dependencies, the base OS, external services and unknown vulnerabilities.
 It provides no security certification.
 
-## Before enabling real jobs
+## Worker authentication
 
-Run the offline suites with Node 24 and the OpenSSL CLI available for a
-disposable test certificate. From the repository root, first build dependencies
-with `pnpm exec turbo run build --filter=@deemix-worker/worker`, then run
-`pnpm --filter deezer-sdk exec vitest run src/tests/provider.test.ts`,
-`pnpm --filter deemix exec vitest run src/provider.test.ts` and
-`pnpm --filter @deemix-worker/worker exec vitest run test/deemix.test.ts`.
-The full CI suite also contains two existing public metadata tests.
+**Do not provision a real account yet.** See the [mode matrix](../README.md#job-mode-selection).
+Only exact `WORKER_DEEMIX_JOBS=true` requests provider jobs. The shipped
+entry point supplies no provider program, so it refuses that request before
+opening storage, reading a credential, listening or contacting Deezer.
+Only tests inject a child program with synthetic provider I/O. A file path
+alone has no effect. There is no inline ARL option, local CLI import or
+client override.
 
-The offline tests do not establish compatibility with live login, CDN
-routing or authorized downloads. Before connecting a real session, define
-worker-only credential provisioning, expiry and revocation, review proxy
-and telemetry settings, and restrict outbound access. HTTPS alone does
-not prevent a provider-selected image or media host from resolving to a
-private address. Bound response sizes, retries, job duration and disk usage.
-Verify the integration separately with authorized content before deployment.
+For a future approved isolated trial, use these controls.
+
+1. Provision one authorized account per private, quota-limited volume.
+   Use a non-root Linux worker with local filesystems and `/proc/self/fd`.
+   Set `WORKER_DEEZER_ARL_FILE` to a canonical absolute file path in a
+   trusted private directory outside the repository, build context,
+   `WORKER_DATA_DIR`, output and backup trees. Mount the directory
+   read-only in containers. Protect every parent from untrusted writes.
+2. Have a secret manager write a new regular file owned by the worker UID
+   with mode 0400 or 0600. Use one ASCII cookie value of 1 to 4096 bytes
+   with optional final LF or CRLF. Exclude whitespace, controls, double
+   quotes, commas, semicolons and backslashes. No links or bearer reuse.
+   Keep it out of command arguments, environment values, logs and fixtures.
+3. The enabled composition validates at startup and reads again on dequeue.
+   Replace the file atomically by renaming a new private file in the same
+   directory. The next job uses the replacement. An active job retains its
+   session. A missing or invalid file fails new runs. Removing the file
+   alone cannot stop an active job. Never switch accounts on a retained volume.
+4. For emergency revocation stop the worker, verify the child and network
+   activity have ended, invalidate the session upstream and remove the mount.
+   Rotate any exposed bearer separately. Quarantine the provider volume,
+   logs and backups for review. Remove the provider flag and restore the
+   hardened health-only or mock configuration and original volume. See
+   [Docker rollback](DOCKER.md#provider-credentials-and-rollback).
+
+Each job creates a fresh SDK instance and calls `loginViaArl` once. The
+adapter requires an authenticated user and license token. A 30-second
+login limit and a one-hour total limit run from dequeue, including SDK
+retries. The worker kills the child on timeout, cancellation or shutdown
+and waits for closure before advancing. No session is reused. Explicit
+logout, anonymous gateway refresh, login failure or deadline produces
+`INTERNAL_ERROR`. Rotate expired credentials and submit a new job only
+after reviewing any prior output. There is no worker retry or relogin.
+Ordinary track failures can still yield partial counts. Storage exhaustion
+retains `INSUFFICIENT_STORAGE`. Published files remain subject to normal
+acknowledgement and retention. Interrupted work may leave unpublished
+partial files requiring private operator review.
+
+Provider jobs use `deemix-worker-provider/jobs.sqlite`. Mocks keep
+`deemix-worker/jobs.sqlite`. Both use SQLite schema v1 with distinct
+application IDs. Each mode resumes only its own queued jobs and fails its
+interrupted running job. Provider output uses playlist positions for names
+and disables metadata tags, artwork, command hooks and diagnostic sidecars.
+
+### Offline verification
+
+Use Node 24, the pinned pnpm and OpenSSL. After a frozen install, run from
+the repository root with no account or provider settings.
+
+```bash
+pnpm exec turbo run build --filter=@deemix-worker/worker
+pnpm --filter deezer-sdk exec vitest run src/tests/provider.test.ts
+pnpm --filter deemix exec vitest run src/provider.test.ts src/downloader.test.ts
+pnpm --filter @deemix-worker/worker exec vitest run test/deemix.test.ts test/provider-config.test.ts test/provider.test.ts
+```
+
+Expect passing tests using synthetic inputs. Full CI also includes two
+public metadata tests. To check refusal after building, use this disposable
+Bash example with no real secrets. Expect a generic startup error and
+exit status 1. The worker must leave the data directory absent.
+
+```bash
+(
+  set -eu
+  scratch=$(mktemp -d)
+  trap 'rm -rf -- "$scratch"' EXIT
+  umask 077
+  openssl rand -hex 32 > "$scratch/credential"
+  export WORKER_TOKEN=$(openssl rand -hex 32)
+  export WORKER_MOCK_JOBS=false WORKER_DEEMIX_JOBS=true
+  export WORKER_DEEZER_ARL_FILE="$scratch/credential" WORKER_DATA_DIR="$scratch/data"
+  status=0
+  node apps/worker/dist/index.js || status=$?
+  test "$status" = 1 && test ! -e "$scratch/data"
+)
+```
+
+## Activation checks
+
+All items below block the first Phase 11 connection. A separately reviewed
+change must include the evidence and supply the provider program. Offline
+success cannot establish live compatibility.
+
+- Record account and content authorization, isolation from production,
+  non-root UID, read-only secret mount, atomic rotation and revocation drill.
+  Demonstrate that the volume enforces a disk quota under exhaustion.
+- Exercise hard limits on compressed and decoded response bytes, playlist
+  size, retries and total duration with oversized and stalled fixtures.
+  Verify cancellation, shutdown and expiry leave no child processes, open
+  streams, background retries or late writes. Check abrupt parent failure.
+- Enforce outbound policy at DNS resolution and connection time. Test
+  IPv4 and IPv6 private, loopback, link-local and metadata targets, DNS
+  rebinding, redirects, artwork and provider-selected media URLs. Verify
+  allowed hosts, TLS chains and hostnames including any approved proxy.
+- Review proxy logs, diagnostics, crash dumps, telemetry, image layers,
+  storage, backups and generated files including tags and original media
+  bytes. Scan for synthetic credentials and signed URLs on success and failure.
+- Recheck the frozen production graph and document remediation or an
+  accepted risk decision for the Zod and semver advisories above and any
+  new findings. Record the tested versions and approvals.
+
+Phase 12 still covers general service limits and deployment hardening.

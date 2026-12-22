@@ -60,3 +60,20 @@ describe("Downloader.afterDownloadCollection", () => {
 		expect(readFileSync(playlistFile, "utf8").trim()).toBe("Artist - Song.mp3");
 	});
 });
+
+it("does not access the shared image cache when embedded artwork is disabled", async () => {
+	const getURL = vi.fn(() => { throw new Error("Unexpected artwork lookup"); });
+	const track = {
+		id: 1, MD5: 1, local: true, filesizes: {}, urls: {}, mainArtist: { name: "artist" },
+		artists: [], date: {}, album: { mainArtist: {}, genre: [], trackTotal: 1, discTotal: 1, pic: { getURL } },
+		async parseData() {}, applySettings() {},
+	} as any;
+	const item = new Collection({ type: "playlist", id: 1, size: 1, collection: { tracks: [] } });
+	const downloader = new Downloader({} as any, item, {
+		tags: { cover: false }, saveArtwork: false, downloadLocation: tmpdir(), executeCommand: "",
+		playlistTracknameTemplate: "track-01", maxBitrate: 1,
+	}, { send: vi.fn() });
+	await expect(downloader.download({ trackAPI: { id: 1, artist: { name: "artist" } } as any }, track))
+		.rejects.toMatchObject({ errid: "notAvailable" });
+	expect(getURL).not.toHaveBeenCalled();
+});

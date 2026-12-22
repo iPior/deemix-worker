@@ -107,10 +107,10 @@ function decode(id: unknown, json: unknown) {
 
 const schema = "CREATE TABLE jobs (position INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, state TEXT NOT NULL) STRICT";
 
-function prepareDirectory(parent: string) {
+function prepareDirectory(parent: string, provider: boolean) {
 	mkdirSync(parent, { recursive: true, mode: 0o700 });
 	check(lstatSync(parent).isDirectory());
-	const root = join(realpathSync(parent), "deemix-worker");
+	const root = join(realpathSync(parent), provider ? "deemix-worker-provider" : "deemix-worker");
 	const path = join(root, "jobs.sqlite");
 	const fresh = !lstatSync(root, { throwIfNoEntry: false });
 	if (fresh) mkdirSync(root, { mode: 0o700 });
@@ -133,14 +133,17 @@ export class JobStore {
 	private readonly db: DatabaseSync;
 	readonly root: string;
 
-	constructor(parent: string) {
-		const { root, path, fresh } = prepareDirectory(resolve(parent));
+	constructor(parent: string, provider = false) {
+		const { root, path, fresh } = prepareDirectory(resolve(parent), provider);
 		this.root = root;
 		this.db = new DatabaseSync(path);
 		try {
 			// Retain SQLite's exclusive lock until close. The OS releases it on crash.
 			this.db.exec("PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; BEGIN EXCLUSIVE");
-			if (fresh) this.db.exec(schema + "; PRAGMA user_version=1");
+			// Reject a renamed store from the other mode. Legacy mock databases use SQLite's default ID.
+			const applicationId = provider ? 0x44575031 : 0;
+			if (fresh) this.db.exec(schema + "; PRAGMA user_version=1; PRAGMA application_id=" + applicationId);
+			check(this.db.prepare("PRAGMA application_id").get()?.application_id === applicationId);
 			check(this.db.prepare("PRAGMA user_version").get()?.user_version === 1);
 			check(this.db.prepare("PRAGMA quick_check").get()?.quick_check === "ok");
 			const objects = this.db.prepare("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL").all();

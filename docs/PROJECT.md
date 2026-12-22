@@ -41,11 +41,13 @@ The current workspaces are:
   [restart recovery](../README.md#keep-jobs-across-restarts).
 
 The remote client uses only Commander, the protocol and Node APIs.
-The worker tests its Deemix adapter offline with a synthetic
-playlist, a worker-supplied output location and mocked I/O. There is no live
-session configuration. The [provider security review](PROVIDER-SECURITY.md)
-covers HTTPS, redirect boundaries, diagnostics and remaining risks before live
-integration. The mock runner writes only synthetic bytes.
+The [mode matrix](../README.md#job-mode-selection) describes the shipped
+worker. Provider mode fails before listener startup and queue recovery.
+Only offline tests supply a provider program. Each dequeued provider job authenticates
+in its own process with a fresh SDK session and runs the existing adapter.
+The [provider security review](PROVIDER-SECURITY.md#worker-authentication)
+covers provisioning, rotation, expiry, revocation and the evidence required
+before an isolated live test. Mock mode writes only synthetic bytes.
 
 Run `pnpm run ci` with Node.js 24 and pnpm to lint, type-check, build and test.
 Protocol, worker and remote CLI tests run offline. Two existing SDK tests use live metadata requests.
@@ -89,7 +91,9 @@ upstream fixes remain straightforward to review and integrate.
 - HTTP file streaming with range support for resumable transfers.
 - Zod schemas shared through `packages/protocol`.
 - Node 24 built-in `node:sqlite` for durable jobs, replay, files and acknowledgements.
-  One exclusive connection owns schema version 1 in `deemix-worker/jobs.sqlite`.
+  One exclusive connection owns schema version 1 in `deemix-worker/jobs.sqlite`
+  for mocks or `deemix-worker-provider/jobs.sqlite` for provider jobs. Distinct
+  SQLite application IDs also reject renamed databases from the other mode.
   Each transition replaces a single job row atomically before publication. Row
   order preserves submission order. A separate terminal sequence breaks ties
   for eviction. The terminal event timestamp anchors expiry. Listeners, abort
@@ -200,8 +204,9 @@ resume from its last received event.
    Compose startup, persistence, CLI resume and cleanup.
 9. Complete. [Provider hardening](PROVIDER-SECURITY.md) covers the SDK,
    engine and offline worker adapter, with local TLS and failure tests.
-10. Plan worker-only provider authentication and integrate the adapter behind
-    explicit opt-in. Define secret provisioning, rotation and session expiry.
+10. Complete offline. Worker-only file authentication, rotation, expiry,
+    cancellation and restart isolation integrate with the adapter. The
+    [activation checks](PROVIDER-SECURITY.md#activation-checks) still block live use.
 11. Test with authorized accounts and content in an isolated environment.
     Verify progress, cancellation, transfers and recovery without exposing secrets.
 12. Enforce storage quotas, response and job limits, retry budgets, rate limits

@@ -162,6 +162,30 @@ check free space and confirm UID 1000 owns and can write `/data` and its
 private `deemix-worker` directory. Back up before repair. Avoid recursively
 changing permissions or replacing files under a running worker.
 
+## Provider credentials and rollback
+
+Default Compose needs only the worker bearer. It forwards neither provider
+setting and mounts no provider credential. The [mode matrix](../README.md#job-mode-selection)
+also applies to the image. An override requesting provider jobs will fail
+startup in this build. Leave the default configuration unchanged.
+
+Only after a separate [activation review](PROVIDER-SECURITY.md#activation-checks),
+a dedicated test project would disable mock jobs, set `WORKER_DEEMIX_JOBS=true`
+and pass `WORKER_DEEZER_ARL_FILE` as an absolute container path. Mount a
+private directory read-only outside `/data` and the build context. Mounting a
+single file can pin the old inode during rotation. Check UID 1000 owns the
+file with mode 0400 or 0600, and validate the mount from the non-root
+container. Use a separate quota-limited volume per account and environment.
+The provider store is `/data/deemix-worker-provider/jobs.sqlite`. Keep
+credentials out of image layers, environment values, Compose files and
+volume backups. Follow the [rotation and emergency procedure](PROVIDER-SECURITY.md#worker-authentication).
+
+For rollback stop the service, revoke any exposed session upstream and
+remove the override and mount. Isolate the provider volume. Restore the
+previous hardened image and the original mock or health-only project.
+Recheck authenticated health and job route behavior before returning it to use.
+Never copy, rename or merge the two stores.
+
 ## Network access
 
 Docker publishes plain HTTP on host `127.0.0.1` by default. Keep the bridge

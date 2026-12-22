@@ -114,9 +114,26 @@ pnpm --filter @deemix-worker/worker start
 | `WORKER_HOST` | `127.0.0.1` | A specific IPv4 or IPv6 interface address. Wildcard addresses are rejected. |
 | `WORKER_PORT` | `6595` | Decimal port from 1 through 65535. |
 | `WORKER_MOCK_JOBS` | Disabled | Only the exact string `true` enables simulated jobs and file routes. |
+| `WORKER_DEEMIX_JOBS` | `false` | Only `true` and `false` are accepted. This build refuses provider jobs at startup. |
+| `WORKER_DEEZER_ARL_FILE` | Unset | Reserved worker-side path. Never supply a real credential to this build. |
 | `WORKER_DATA_DIR` | Unset (ephemeral) | Set a trusted, writable local directory to [retain mock jobs](#keep-jobs-across-restarts). |
 | `WORKER_MAX_TRANSFERS` | `3` | Positive integer limiting concurrent file responses across jobs. |
 | `WORKER_FILE_TTL_SECONDS` | `86400` | Positive integer in seconds from the terminal event until expiry. |
+
+### Job mode selection
+
+| Mock flag | Deemix flag | Result in this build |
+| --- | --- | --- |
+| Anything except `true` | Unset or `false` | Authenticated health only |
+| `true` | Unset or `false` | Authenticated mock jobs |
+| Anything except `true` | `true` | Startup fails even with a valid-looking file |
+| `true` | `true` | Startup fails because the modes conflict |
+| Any | Anything else | Startup fails because the provider flag is malformed |
+
+A path alone does nothing. Neither health nor mock mode reads it. No CLI or
+runtime setting can open the provider gate. Keep the worker bearer separate.
+See [provider authentication](docs/PROVIDER-SECURITY.md#worker-authentication)
+for the offline tests, rotation, expiry and outstanding activation checks.
 
 The worker serves plain HTTP. Keep it on loopback or explicitly choose an
 address on a trusted private network. For TLS, put a reverse proxy in front

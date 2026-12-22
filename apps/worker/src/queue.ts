@@ -100,9 +100,9 @@ export class JobQueue {
 
 	constructor(
 		private readonly jobs: JobRepository, private readonly runner: JobRunner,
-		dataDir?: string, private readonly ttlSeconds = 86400, autoStart = true,
+		dataDir?: string, private readonly ttlSeconds = 86400, autoStart = true, provider = false,
 	) {
-		if (dataDir !== undefined) this.store = new JobStore(dataDir);
+		if (dataDir !== undefined) this.store = new JobStore(dataDir, provider);
 		try {
 			this.storage = new JobStorage(this.store?.root);
 			this.restore(this.store?.load() ?? []);
@@ -353,7 +353,8 @@ export class JobQueue {
 				if (!accepting || signal.aborted) throw new Error("Inactive job");
 				files.track(path);
 			},
-			complete(path) {
+			drain: () => pending,
+			complete(path, lifetime) {
 				if (!accepting || signal.aborted) return;
 				try {
 					files.track(path);
@@ -363,9 +364,10 @@ export class JobQueue {
 				}
 				// Deemix listeners are synchronous. Drain completed tracks in order before finishing.
 				pending = pending.then(async () => {
-					if (signal.aborted) return;
-					const file = await files.register(path, signal);
-					if (file && !signal.aborted) {
+					const active = lifetime ? AbortSignal.any([signal, lifetime]) : signal;
+					if (active.aborted) return;
+					const file = await files.register(path, active);
+					if (file && !active.aborted) {
 						state.publish({ type: "fileReady", data: file.entry }, { files: [...state.record.files, file] });
 					}
 				}).catch(recordFailure);

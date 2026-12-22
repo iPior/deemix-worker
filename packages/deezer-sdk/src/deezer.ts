@@ -16,7 +16,7 @@ export class Deezer {
 	api: API;
 	gw: GW;
 
-	constructor() {
+	constructor(onLoggedOut?: () => void) {
 		this.httpHeaders = {
 			"User-Agent":
 				"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/79.0.3945.130 Safari/537.36",
@@ -29,7 +29,11 @@ export class Deezer {
 		this.selectedAccount = 0;
 
 		this.api = new API(this.cookieJar, this.httpHeaders);
-		this.gw = new GW(this.cookieJar, this.httpHeaders);
+		this.gw = new GW(this.cookieJar, this.httpHeaders, () => {
+			if (!this.loggedIn) return;
+			this.loggedIn = false;
+			onLoggedOut?.();
+		});
 	}
 
 	async login(
