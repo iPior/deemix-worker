@@ -23,19 +23,17 @@ export async function generateAlbumItem(
 	if (String(id).startsWith("upc")) {
 		const upcs = [id.slice(4).toString()];
 		upcs.push(parseInt(upcs[0], 10).toString()); // Try UPC without leading zeros as well
-		let lastError: { message: string };
 		await each(upcs, async (upc) => {
 			try {
 				albumAPI = await dz.api.get_album(`upc:${upc}`);
-			} catch (e) {
-				lastError = e;
+			} catch {
 				albumAPI = null;
 			}
 		});
 		if (!albumAPI) {
 			throw new GenerationError(
 				`https://deezer.com/album/${id}`,
-				lastError.message
+				"Album lookup failed"
 			);
 		}
 		id = albumAPI.id;
@@ -53,8 +51,8 @@ export async function generateAlbumItem(
 					"Can't find the album"
 				);
 			}
-		} catch (e) {
-			throw new GenerationError(`https://deezer.com/album/${id}`, e.message);
+		} catch {
+			throw new GenerationError(`https://deezer.com/album/${id}`, "Metadata lookup failed");
 		}
 	}
 	if (!/^\d+$/.test(String(id)))

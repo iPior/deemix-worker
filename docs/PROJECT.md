@@ -43,9 +43,9 @@ The current workspaces are:
 The remote client uses only Commander, the protocol and Node APIs.
 The worker tests its Deemix adapter offline with a synthetic
 playlist, a worker-supplied output location and mocked I/O. There is no live
-session configuration. Before enabling real jobs, review gateway HTTP, disabled
-certificate checks and upstream logging in the SDK and engine. The mock
-runner writes only synthetic bytes.
+session configuration. The [provider security review](PROVIDER-SECURITY.md)
+covers HTTPS, redirect boundaries, diagnostics and remaining risks before live
+integration. The mock runner writes only synthetic bytes.
 
 Run `pnpm run ci` with Node.js 24 and pnpm to lint, type-check, build and test.
 Protocol, worker and remote CLI tests run offline. Two existing SDK tests use live metadata requests.
@@ -198,6 +198,18 @@ resume from its last received event.
 8. Complete. The [Docker guide](DOCKER.md) covers building and operating the
    worker. A separate [PR smoke test](../README.md#docker-smoke-test) checks
    Compose startup, persistence, CLI resume and cleanup.
+9. Complete. [Provider hardening](PROVIDER-SECURITY.md) covers the SDK,
+   engine and offline worker adapter, with local TLS and failure tests.
+10. Plan worker-only provider authentication and integrate the adapter behind
+    explicit opt-in. Define secret provisioning, rotation and session expiry.
+11. Test with authorized accounts and content in an isolated environment.
+    Verify progress, cancellation, transfers and recovery without exposing secrets.
+12. Enforce storage quotas, response and job limits, retry budgets, rate limits
+    and outbound network restrictions before general use.
+13. Prepare distribution of the CLI and worker image with version compatibility,
+    release integrity checks, upgrade instructions and GPL attribution.
+14. Deploy privately with TLS, monitoring, redacted logs, alerts, backup
+    verification and a tested rollback procedure.
 
 ## Open Decisions
 

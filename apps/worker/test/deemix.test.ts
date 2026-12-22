@@ -179,3 +179,16 @@ test("recognizes a disk error caught by the engine without publishing its messag
 	expect(events.at(-1)?.data).toMatchObject({ code: "INSUFFICIENT_STORAGE" });
 	expect(JSON.stringify(events)).not.toContain(secret);
 });
+
+test("adapter drops private provider diagnostics before they reach a runner caller", async () => {
+	const secret = randomUUID();
+	const runner = createDeemixRunner(new Deezer(), async () => {
+		throw Object.assign(new Error("https://provider.test/?" + secret), { body: secret });
+	});
+	const result = await runner(
+		{ jobId: randomUUID(), createdAt: new Date().toISOString(), status: "queued", url, bitrate: "128" },
+		new AbortController().signal, vi.fn(), { directory: "", complete: vi.fn(), track: vi.fn() }
+	).catch(error => error);
+	expect(result).toBeInstanceOf(Error);
+	expect(result.stack + JSON.stringify(result)).not.toContain(secret);
+});

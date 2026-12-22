@@ -1,3 +1,4 @@
+import { diagnosticFields, notify } from "./diagnostics.js";
 import { each, queue } from "async";
 import { exec } from "child_process";
 import {
@@ -8,7 +9,7 @@ import {
 	type APITrack,
 } from "deezer-sdk";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
-import { HTTPError } from "got";
+import { safeFailure } from "./provider.js";
 import { tmpdir } from "os";
 import { streamTrack } from "./decryption.js";
 import { Collection } from "./download-objects/Collection.js";
@@ -78,7 +79,7 @@ export class Downloader {
 
 	log(data, state) {
 		if (this.listener) {
-			this.listener.send("downloadInfo", {
+			notify(this.listener, "downloadInfo", {
 				uuid: this.downloadObject.uuid,
 				title: this.downloadObject.title,
 				data,
@@ -88,7 +89,7 @@ export class Downloader {
 	}
 
 	warn(data, state, solution) {
-		this.listener.send("downloadWarn", {
+		notify(this.listener, "downloadWarn", {
 			uuid: this.downloadObject.uuid,
 			data,
 			state,
@@ -133,17 +134,17 @@ export class Downloader {
 		}
 
 		if (this.downloadObject.isCanceled) {
-			this.listener.send("currentItemCancelled", {
+			notify(this.listener, "currentItemCancelled", {
 				uuid: this.downloadObject.uuid,
 				title: this.downloadObject.title,
 			});
-			this.listener.send("removedFromQueue", {
+			notify(this.listener, "removedFromQueue", {
 				uuid: this.downloadObject.uuid,
 				title: this.downloadObject.title,
 			});
 		}
 
-		this.listener.send("finishDownload", {
+		notify(this.listener, "finishDownload", {
 			uuid: this.downloadObject.uuid,
 			title: this.downloadObject.title,
 		});
@@ -195,7 +196,7 @@ export class Downloader {
 			if (e.name === "MD5NotFound") {
 				throw new DownloadFailed("notLoggedIn");
 			}
-			throw e;
+			throw safeFailure(e, "Metadata lookup failed");
 		}
 
 		if (this.downloadObject.isCanceled) throw new DownloadCanceled();
@@ -228,8 +229,7 @@ export class Downloader {
 			if (e.name === "TrackNot360") {
 				throw new DownloadFailed("no360RA");
 			}
-			console.error(e);
-			throw e;
+			throw safeFailure(e, "Bitrate lookup failed");
 		}
 		track.bitrate = selectedFormat;
 		track.album.bitrate = selectedFormat;
@@ -265,7 +265,7 @@ export class Downloader {
 
 		if (!shouldDownload) {
 			if (this.listener) {
-				this.listener.send("updateQueue", {
+				notify(this.listener, "updateQueue", {
 					uuid: this.downloadObject.uuid,
 					alreadyDownloaded: true,
 					downloadPath: writepath,
@@ -445,13 +445,7 @@ export class Downloader {
 		// Download the track
 		track.downloadURL = track.urls[formatsName[track.bitrate]];
 		if (!track.downloadURL) throw new DownloadFailed("notAvailable", track);
-		try {
-			await streamTrack(writepath, track, this.downloadObject, this.listener);
-		} catch (e) {
-			if (e instanceof HTTPError)
-				throw new DownloadFailed("notAvailable", track);
-			throw e;
-		}
+		await streamTrack(writepath, track, this.downloadObject, this.listener);
 
 		if (!track.local) {
 			tagTrack(extension, writepath, track, this.settings.tags);
@@ -461,7 +455,7 @@ export class Downloader {
 		this.downloadObject.downloaded += 1;
 
 		if (this.listener) {
-			this.listener.send("updateQueue", {
+			notify(this.listener, "updateQueue", {
 				uuid: this.downloadObject.uuid,
 				downloaded: true,
 				downloadPath: String(writepath),
@@ -481,12 +475,11 @@ export class Downloader {
 	) {
 		const { trackAPI } = extraData;
 
-		// Temp metadata to generate logs
-		const itemData = {
+		const itemData = diagnosticFields({
 			id: trackAPI.id,
 			title: trackAPI.title,
 			artist: trackAPI.artist.name,
-		};
+		});
 
 		let result;
 		try {
@@ -538,11 +531,10 @@ export class Downloader {
 						}
 					}
 					e.errid += "NoAlternative";
-					e.message = ErrorMessages[e.errid];
 				}
 				result = {
 					error: {
-						message: e.message,
+						message: ErrorMessages[e.errid],
 						errid: e.errid,
 						data: itemData,
 						type: "track",
@@ -553,9 +545,8 @@ export class Downloader {
 			} else {
 				result = {
 					error: {
-						message: e.message,
+						message: safeFailure(e, "Track download failed").message,
 						data: itemData,
-						stack: String(e.stack),
 						type: "track",
 					},
 				};
@@ -573,14 +564,14 @@ export class Downloader {
 			this.downloadObject.errors.push(result.error);
 			if (this.listener) {
 				const error = result.error;
-				this.listener.send("updateQueue", {
+				notify(this.listener, "updateQueue", {
 					uuid: this.downloadObject.uuid,
 					title: this.downloadObject.title,
 					failed: true,
 					data: error.data,
 					error: error.message,
 					errid: error.errid || null,
-					stack: error.stack || null,
+					stack: null,
 					type: error.type,
 				});
 			}
@@ -589,19 +580,20 @@ export class Downloader {
 	}
 
 	afterDownloadErrorReport(position, error, itemData = {}) {
+		const { message } = safeFailure(error, "Postprocessing failed");
+		const data = diagnosticFields({ position, ...itemData });
 		this.downloadObject.errors.push({
-			message: error.message,
-			stack: String(error.stack),
-			data: { position, ...itemData },
+			message,
+			data,
 			type: "post",
 		});
 		if (this.listener) {
-			this.listener.send("updateQueue", {
+			notify(this.listener, "updateQueue", {
 				uuid: this.downloadObject.uuid,
 				postFailed: true,
-				error: error.message,
-				data: { position, ...itemData },
-				stack: error.stack,
+				error: message,
+				data,
+				stack: null,
 				type: "post",
 			});
 		}
@@ -646,7 +638,8 @@ export class Downloader {
 		// Create searched logfile
 		try {
 			if (this.settings.logSearched && track.searched) {
-				const filename = `${track.data.artist} - ${track.data.title}`;
+				const { artist, title } = diagnosticFields(track.data);
+				const filename = `${artist} - ${title}`;
 				let searchedFile;
 				try {
 					searchedFile = readFileSync(
@@ -706,13 +699,17 @@ export class Downloader {
 			if (!track) continue;
 
 			if (track.error) {
-				if (!track.error.data)
-					track.error.data = { id: "0", title: "Unknown", artist: "Unknown" };
-				errors += `${track.error.data.id} | ${track.error.data.artist} - ${track.error.data.title} | ${track.error.message}\r\n`;
+				const { id, artist, title } = diagnosticFields(
+					track.error.data ?? { id: "0", title: "Unknown", artist: "Unknown" }
+				);
+				const { message } = diagnosticFields(track.error);
+				errors += `${id} | ${artist} - ${title} | ${message}\r\n`;
 			}
 
-			if (track.searched)
-				searched += `${track.data.artist} - ${track.data.title}\r\n`;
+			if (track.searched) {
+				const { artist, title } = diagnosticFields(track.data);
+				searched += `${artist} - ${title}\r\n`;
+			}
 
 			// Save local album artwork
 			try {

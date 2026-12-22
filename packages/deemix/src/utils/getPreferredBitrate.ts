@@ -1,4 +1,5 @@
-import { Deezer, TrackFormats, errors as _errors, utils } from "deezer-sdk";
+import { notify } from "../diagnostics.js";
+import { providerHooks, Deezer, TrackFormats, errors as _errors, utils } from "deezer-sdk";
 import {
 	HTTPError,
 	ReadError,
@@ -47,7 +48,7 @@ export async function getPreferredBitrate(
 			request = got
 				.get(url, {
 					headers: { "User-Agent": USER_AGENT_HEADER },
-					https: { rejectUnauthorized: false },
+					hooks: providerHooks(url),
 				})
 				.on("response", (response) => {
 					track.filesizes[`${formatName.toLowerCase()}`] =
@@ -67,8 +68,7 @@ export async function getPreferredBitrate(
 				return await testURL(track, url, formatName);
 			}
 			if (e instanceof HTTPError) return false;
-			console.trace(e);
-			throw e;
+			throw new PreferredBitrateNotFound();
 		}
 	}
 
@@ -182,7 +182,7 @@ export async function getPreferredBitrate(
 		} else if (!falledBack) {
 			falledBack = true;
 			if (listener && uuid) {
-				listener.send("downloadInfo", {
+				notify(listener, "downloadInfo", {
 					uuid,
 					state: "bitrateFallback",
 					data: {

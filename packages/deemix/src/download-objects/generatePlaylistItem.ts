@@ -1,3 +1,4 @@
+import { notify } from "../diagnostics.js";
 import { each } from "async";
 import {
 	type Deezer,
@@ -31,8 +32,7 @@ export async function generatePlaylistItem(
 		// Get essential playlist info
 		try {
 			playlistAPI = await dz.api.get_playlist(id);
-		} catch (e) {
-			console.trace(e);
+		} catch {
 			playlistAPI = null;
 		}
 		// Fallback to gw api if the playlist is private
@@ -40,11 +40,10 @@ export async function generatePlaylistItem(
 			try {
 				const userPlaylist = await dz.gw.get_playlist_page(id);
 				playlistAPI = map_user_playlist(userPlaylist.DATA);
-			} catch (e) {
-				console.trace(e);
+			} catch {
 				throw new GenerationError(
 					`https://deezer.com/playlist/${id}`,
-					e.message
+					"Metadata lookup failed"
 				);
 			}
 		}
@@ -97,7 +96,7 @@ export async function generateArtistItem(
 	listener: {
 		send: (
 			arg0: string,
-			arg1: { id: any; name: any; picture_small: any }
+			arg1: { id: any; name: any }
 		) => void;
 	},
 	tab = "all"
@@ -111,11 +110,10 @@ export async function generateArtistItem(
 	let artistAPI: Partial<APIArtist>;
 	try {
 		artistAPI = await dz.api.get_artist(id);
-	} catch (e) {
-		console.trace(e);
+	} catch {
 		throw new GenerationError(
 			`https://deezer.com/artist/${id}${path}`,
-			e.message
+			"Metadata lookup failed"
 		);
 	}
 
@@ -125,7 +123,7 @@ export async function generateArtistItem(
 		picture_small: artistAPI.picture_small,
 	};
 	if (listener) {
-		listener.send("startAddingArtist", rootArtist);
+		notify(listener, "startAddingArtist", { id: rootArtist.id, name: rootArtist.name });
 	}
 	const artistDiscographyAPI = await dz.gw.get_artist_discography_tabs(id, {
 		limit: 100,
@@ -143,8 +141,8 @@ export async function generateArtistItem(
 						rootArtist
 					);
 					albumList.push(albumData);
-				} catch (e) {
-					console.warn(album.id, "No Data", e);
+				} catch {
+					console.warn("Album data unavailable");
 				}
 			});
 		});
@@ -159,14 +157,14 @@ export async function generateArtistItem(
 					rootArtist
 				);
 				albumList.push(albumData);
-			} catch (e) {
-				console.warn(album.id, "No Data", e);
+			} catch {
+				console.warn("Album data unavailable");
 			}
 		});
 	}
 
 	if (listener) {
-		listener.send("finishAddingArtist", rootArtist);
+		notify(listener, "finishAddingArtist", { id: rootArtist.id, name: rootArtist.name });
 	}
 	return albumList;
 }

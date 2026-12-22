@@ -1,6 +1,6 @@
 import BasePlugin from "@/plugins/base.js";
 import { type Deezer } from "deezer-sdk";
-import got from "got";
+import { resolveShortLink } from "./provider.js";
 import { Downloader } from "./downloader.js";
 import { LinkNotRecognized, LinkNotSupported } from "./errors.js";
 import { generateTrackItem } from "./download-objects/generateTrackItem.js";
@@ -15,10 +15,9 @@ import type { Listener } from "./types/listener.js";
 
 async function parseLink(link: string) {
 	if (link.includes("deezer.page.link")) {
-		const response = await got.get(link, {
-			https: { rejectUnauthorized: false },
-		}); // Resolve URL shortner
-		link = response.url;
+		link = await resolveShortLink(
+			link, "https://deezer.page.link", "https://www.deezer.com", "https://deezer.com"
+		);
 	}
 	// Remove extra stuff
 	if (link.includes("?")) link = link.slice(0, link.indexOf("?"));

@@ -1,3 +1,4 @@
+import { notify } from "../diagnostics.js";
 import { Collection, Convertable } from "@/download-objects/Collection.js";
 import { generateAlbumItem } from "@/download-objects/generateAlbumItem.js";
 import { generateTrackItem } from "@/download-objects/generateTrackItem.js";
@@ -17,9 +18,11 @@ import {
 	type Track as SpotifyTrack,
 } from "@spotify/web-api-ts-sdk";
 import { queue } from "async";
-import { Deezer, type DeezerTrack } from "deezer-sdk";
+import { Deezer, type DeezerTrack, providerHooks, providerUrl } from "deezer-sdk";
 import fs from "fs";
 import got from "got";
+import { resolveShortLink, safeFailure } from "../provider.js";
+import { createSpotifyClient } from "./spotifyClient.js";
 import { sep } from "path";
 import BasePlugin from "./base.js";
 
@@ -62,10 +65,9 @@ export default class SpotifyPlugin extends BasePlugin {
 
 	override async parseLink(link: string) {
 		if (link.includes("link.tospotify.com")) {
-			const response = await got.get(link, {
-				https: { rejectUnauthorized: false },
-			}); // Resolve URL shortner
-			link = response.url;
+			link = await resolveShortLink(
+				link, "https://link.tospotify.com", "https://open.spotify.com"
+			);
 		}
 
 		// Remove extra stuff
@@ -187,10 +189,10 @@ export default class SpotifyPlugin extends BasePlugin {
 					if (this.getSpotifyErrorStatus(retryError) === 404) {
 						return this.generatePlaylistItemFromPage(dz, link_id, bitrate);
 					}
-					throw retryError;
+					throw safeFailure(retryError, "Spotify playlist lookup failed");
 				}
 			} else {
-				throw e;
+				throw safeFailure(e, "Spotify lookup failed");
 			}
 		}
 
@@ -211,7 +213,9 @@ export default class SpotifyPlugin extends BasePlugin {
 				undefined,
 				limit,
 				offset
-			);
+			).catch(error => {
+				throw safeFailure(error, "Spotify playlist lookup failed");
+			});
 
 			spotifyPlaylist.tracks = playlistTracks;
 			tracklistTemp = tracklistTemp.concat(spotifyPlaylist.tracks.items);
@@ -251,7 +255,9 @@ export default class SpotifyPlugin extends BasePlugin {
 	) {
 		const playlistUrl = `https://open.spotify.com/playlist/${link_id}`;
 		const page = await got.get(playlistUrl, {
-			https: { rejectUnauthorized: false },
+			hooks: providerHooks("https://open.spotify.com"),
+		}).catch(() => {
+			throw new SpotifyPlaylistNotAccessible(playlistUrl);
 		});
 		const html = page.body;
 
@@ -305,7 +311,7 @@ export default class SpotifyPlugin extends BasePlugin {
 				const embedPage = await got.get(
 					`https://open.spotify.com/embed/playlist/${link_id}`,
 					{
-						https: { rejectUnauthorized: false },
+						hooks: providerHooks("https://open.spotify.com"),
 					}
 				);
 				const embedTrackIds = this.extractTrackIdsFromHtml(embedPage.body);
@@ -389,7 +395,7 @@ export default class SpotifyPlugin extends BasePlugin {
 				.get(
 					"https://open.spotify.com/get_access_token?reason=transport&productType=web_player",
 					{
-						https: { rejectUnauthorized: false },
+						hooks: providerHooks("https://open.spotify.com"),
 						responseType: "json",
 					}
 				)
@@ -419,7 +425,7 @@ export default class SpotifyPlugin extends BasePlugin {
 			const playlist: any = await got
 				.get(`https://api.spotify.com/v1/playlists/${link_id}?market=US`, {
 					headers,
-					https: { rejectUnauthorized: false },
+					hooks: providerHooks("https://api.spotify.com"),
 					responseType: "json",
 				})
 				.json();
@@ -431,9 +437,9 @@ export default class SpotifyPlugin extends BasePlugin {
 
 			while (nextUrl) {
 				const page: any = await got
-					.get(nextUrl, {
+					.get(providerUrl(nextUrl, "https://api.spotify.com"), {
 						headers,
-						https: { rejectUnauthorized: false },
+						hooks: providerHooks("https://api.spotify.com"),
 						responseType: "json",
 					})
 					.json();
@@ -528,9 +534,9 @@ export default class SpotifyPlugin extends BasePlugin {
 			try {
 				spotifyTrack = await this.sp.tracks.get(track_id);
 			} catch (e) {
-				if (e.body.error.message === "invalid id")
+				if (e?.body?.error?.message === "invalid id")
 					throw new InvalidID(`https://open.spotify.com/track/${track_id}`);
-				throw e;
+				throw safeFailure(e, "Spotify lookup failed");
 			}
 		}
 
@@ -563,9 +569,9 @@ export default class SpotifyPlugin extends BasePlugin {
 			try {
 				spotifyAlbum = await this.sp.albums.get(album_id);
 			} catch (e) {
-				if (e.body.error.message === "invalid id")
+				if (e?.body?.error?.message === "invalid id")
 					throw new InvalidID(`https://open.spotify.com/album/${album_id}`);
-				throw e;
+				throw safeFailure(e, "Spotify lookup failed");
 			}
 		}
 		if (spotifyAlbum.external_ids && spotifyAlbum.external_ids.upc)
@@ -590,7 +596,7 @@ export default class SpotifyPlugin extends BasePlugin {
 
 		const collection = [];
 		if (listener)
-			listener.send("startConversion", {
+			notify(listener, "startConversion", {
 				uuid: downloadObject.uuid,
 				title: downloadObject.title,
 			});
@@ -668,7 +674,7 @@ export default class SpotifyPlugin extends BasePlugin {
 				) {
 					conversion = Math.round(conversionNext);
 					if (listener)
-						listener.send("updateQueue", {
+						notify(listener, "updateQueue", {
 							uuid: downloadObject.uuid,
 							title: downloadObject.title,
 							conversion,
@@ -691,7 +697,10 @@ export default class SpotifyPlugin extends BasePlugin {
 
 		const returnCollection = new Collection(downloadObject.toDict());
 		if (listener)
-			listener.send("finishConversion", returnCollection.getSlimmedDict());
+			notify(listener, "finishConversion", {
+				uuid: returnCollection.uuid,
+				title: returnCollection.title,
+			});
 
 		fs.writeFileSync(this.configFolder + "cache.json", JSON.stringify(cache));
 		return returnCollection;
@@ -857,7 +866,7 @@ export default class SpotifyPlugin extends BasePlugin {
 			return;
 		}
 
-		this.sp = SpotifyApi.withClientCredentials(
+		this.sp = createSpotifyClient(
 			this.credentials.clientId,
 			this.credentials.clientSecret
 		);

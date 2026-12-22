@@ -9,9 +9,9 @@ export class WrongLicense extends DeezerError {
 	format: string;
 
 	constructor(format: string) {
-		super(`Your account can't request urls for ${format} tracks`);
+		super("Your account cannot request this track format");
 		this.name = "WrongLicense";
-		this.format = format;
+		this.format = /^(FLAC|MP3_320|MP4_RA[123])$/.test(format) ? format : "unknown";
 	}
 }
 
@@ -19,9 +19,9 @@ export class WrongGeolocation extends DeezerError {
 	country?: string;
 
 	constructor(country?: string) {
-		super(`The track you requested can't be streamed in country ${country}`);
+		super("The track is unavailable in your country");
 		this.name = "WrongGeolocation";
-		this.country = country;
+		this.country = country && /^[A-Z]{2}$/.test(country) ? country : undefined;
 	}
 }
 
@@ -81,9 +81,8 @@ export class IndividualAccountChangedNotAllowedException extends APIError {
 	}
 }
 export class GWAPIError extends DeezerError {
-	constructor(message: string) {
-		super(message);
+	constructor() {
+		super("Track unavailable on Deezer");
 		this.name = "GWAPIError";
-		this.message = "Track unavailable on Deezer";
 	}
 }

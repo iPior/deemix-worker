@@ -1,5 +1,6 @@
 import { DEFAULT_SETTINGS, Downloader, generateDownloadObject, type Listener } from "deemix";
 import { TrackFormats, type Deezer } from "deezer-sdk";
+import { storageFull } from "./files.js";
 import type { JobRunner } from "./queue.js";
 
 const formats = {
@@ -7,6 +8,13 @@ const formats = {
 	"320": TrackFormats.MP3_320,
 	flac: TrackFormats.FLAC,
 };
+
+function engineFailure(error: unknown) {
+	if (storageFull(error) && error instanceof Error && "code" in error) {
+		return Object.assign(new Error("Storage exhausted"), { code: error.code });
+	}
+	return new Error("Deemix operation failed");
+}
 
 // Offline integration boundary. The service does not create a Deezer session.
 export function createDeemixRunner(
@@ -30,7 +38,13 @@ export function createDeemixRunner(
 				}
 			},
 		};
-		const item = await generate(session, job.url, format, {}, listener);
+		let item;
+		try {
+			item = await generate(session, job.url, format, {}, listener);
+		} catch (error) {
+			if (cancelled || signal.aborted) return "cancelled";
+			throw engineFailure(error);
+		}
 		if (signal.aborted || cancelled) return "cancelled";
 		if (Array.isArray(item) || item.type !== "playlist") throw new Error("Expected a single playlist");
 		const settings = structuredClone(DEFAULT_SETTINGS);
@@ -47,7 +61,7 @@ export function createDeemixRunner(
 			// Only a settled start() can confirm the final counts.
 			await new Downloader(session, item, settings, listener).start();
 		} catch (error) {
-			if (!cancelled) throw error;
+			if (!cancelled) throw engineFailure(error);
 		} finally {
 			signal.removeEventListener("abort", abort);
 		}

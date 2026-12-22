@@ -1,4 +1,7 @@
-import got, { ReadError, TimeoutError } from "got";
+import { notify } from "./diagnostics.js";
+import { providerHooks } from "deezer-sdk";
+import { safeFailure } from "./provider.js";
+import got, { HTTPError, ReadError, TimeoutError } from "got";
 import fs from "fs";
 import {
 	_md5,
@@ -7,7 +10,7 @@ import {
 	generateBlowfishKey,
 	decryptChunk,
 } from "./utils/crypto.js";
-import { DownloadCanceled, DownloadEmpty } from "./errors.js";
+import { DownloadCanceled, DownloadEmpty, DownloadFailed } from "./errors.js";
 
 import { USER_AGENT_HEADER, pipeline } from "./utils/index.js";
 
@@ -43,6 +46,7 @@ export function reverseStreamURL(url) {
 
 export async function streamTrack(writepath, track, downloadObject, listener) {
 	if (downloadObject && downloadObject.isCanceled) throw new DownloadCanceled();
+	const hooks = providerHooks(track.downloadURL);
 	const headers = { "User-Agent": USER_AGENT_HEADER };
 	let chunkLength = 0;
 	let complete = 0;
@@ -128,7 +132,7 @@ export async function streamTrack(writepath, track, downloadObject, listener) {
 	const request = got
 		.stream(track.downloadURL, {
 			headers,
-			https: { rejectUnauthorized: false },
+			hooks,
 		})
 		.on("response", (response) => {
 			clearTimeout(timeout);
@@ -166,6 +170,9 @@ export async function streamTrack(writepath, track, downloadObject, listener) {
 		await pipeline(request, decrypter, depadder, outputStream);
 	} catch (e) {
 		if (fs.existsSync(writepath)) fs.unlinkSync(writepath);
+		if (error === "DownloadCanceled") throw new DownloadCanceled();
+		if (error === "DownloadEmpty") throw new DownloadEmpty();
+		if (e instanceof HTTPError) throw new DownloadFailed("notAvailable", track);
 		if (
 			e instanceof ReadError ||
 			e instanceof TimeoutError ||
@@ -183,7 +190,7 @@ export async function streamTrack(writepath, track, downloadObject, listener) {
 				downloadObject.updateProgress(listener);
 			}
 			if (listener) {
-				listener.send("downloadInfo", {
+				notify(listener, "downloadInfo", {
 					uuid: downloadObject.uuid,
 					title: downloadObject.title,
 					data: itemData,
@@ -191,18 +198,9 @@ export async function streamTrack(writepath, track, downloadObject, listener) {
 				});
 			}
 			return await streamTrack(writepath, track, downloadObject, listener);
-		} else if (request.destroyed) {
-			switch (error) {
-				case "DownloadEmpty":
-					throw new DownloadEmpty();
-				case "DownloadCanceled":
-					throw new DownloadCanceled();
-				default:
-					throw e;
-			}
-		} else {
-			console.trace(e);
-			throw e;
 		}
+		throw safeFailure(e, "Media download failed");
+	} finally {
+		clearTimeout(timeout);
 	}
 }
