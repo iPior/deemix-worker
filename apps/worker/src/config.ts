@@ -1,4 +1,7 @@
 import { isIP, SocketAddress } from "node:net";
+import { readArl } from "./credential.js";
+import { providerRunner, type ProviderProgram } from "./provider.js";
+import { mockRunner } from "./queue.js";
 
 function isInterfaceAddress(host: string) {
 	switch (isIP(host)) {
@@ -22,7 +25,7 @@ function positiveInteger(name: string, value: string) {
 	return n;
 }
 
-export function readConfig(env: NodeJS.ProcessEnv) {
+export function readConfig(env: NodeJS.ProcessEnv, program?: ProviderProgram) {
 	const host = env.WORKER_HOST ?? "127.0.0.1";
 	const port = env.WORKER_PORT ?? "6595";
 	const token = env.WORKER_TOKEN;
@@ -36,8 +39,20 @@ export function readConfig(env: NodeJS.ProcessEnv) {
 	}
 	const dataDir = env.WORKER_DATA_DIR;
 	if (dataDir !== undefined && !dataDir.trim()) throw new Error("WORKER_DATA_DIR must be nonempty");
+	const mockJobs = env.WORKER_MOCK_JOBS === "true";
+	const flag = env.WORKER_DEEMIX_JOBS ?? "false";
+	if (flag !== "true" && flag !== "false") throw new Error("Invalid WORKER_DEEMIX_JOBS");
+	const provider = flag === "true";
+	let runner = mockJobs ? mockRunner : undefined;
+	if (provider) {
+		const path = env.WORKER_DEEZER_ARL_FILE;
+		if (mockJobs || !program || !path) throw new Error("Provider jobs unavailable");
+		const credential = () => readArl(path, token, dataDir);
+		credential(); // Fail before opening storage or recovering jobs. Never cache the value.
+		runner = providerRunner(program, credential);
+	}
 	return {
-		host, port: Number(port), token, mockJobs: env.WORKER_MOCK_JOBS === "true", dataDir,
+		host, port: Number(port), token, mockJobs, runner, dataDir, provider,
 		maxTransfers: positiveInteger("WORKER_MAX_TRANSFERS", env.WORKER_MAX_TRANSFERS ?? "3"),
 		ttlSeconds: positiveInteger("WORKER_FILE_TTL_SECONDS", env.WORKER_FILE_TTL_SECONDS ?? "86400"),
 	};

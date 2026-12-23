@@ -16,16 +16,23 @@ function engineFailure(error: unknown) {
 	return new Error("Deemix operation failed");
 }
 
-// Offline integration boundary. The service does not create a Deezer session.
+// Offline adapter tests can also supply a prebuilt session directly.
 export function createDeemixRunner(
-	session: Deezer, generate = generateDownloadObject
+	session: Deezer, generate = generateDownloadObject,
+	auth?: { valid(): boolean; expire(): void },
 ): JobRunner {
 	return async (job, signal, progress, output) => {
 		const format = formats[job.bitrate];
 		let cancelled = false;
+		let expired = false;
 		let storageError: string | undefined;
 		const listener: Listener = {
 			send(key, data) {
+				if (auth && !expired && (!auth.valid() || data?.errid === "notLoggedIn")) {
+					expired = true;
+					auth.expire();
+				}
+				if (expired) return;
 				if (key === "currentItemCancelled") cancelled = true;
 				if (cancelled || signal.aborted || key !== "updateQueue") return;
 				// Downloader catches track errors and forwards only the message, dropping errno.
@@ -45,6 +52,7 @@ export function createDeemixRunner(
 			if (cancelled || signal.aborted) return "cancelled";
 			throw engineFailure(error);
 		}
+		if (expired || (auth && !auth.valid())) throw new Error("Session expired");
 		if (signal.aborted || cancelled) return "cancelled";
 		if (Array.isArray(item) || item.type !== "playlist") throw new Error("Expected a single playlist");
 		const settings = structuredClone(DEFAULT_SETTINGS);
@@ -53,6 +61,14 @@ export function createDeemixRunner(
 		settings.executeCommand = "";
 		settings.logErrors = false;
 		settings.logSearched = false;
+		if (auth) {
+			// Keep provider metadata out of generated paths, tags and sidecars.
+			settings.createPlaylistFolder = false;
+			settings.createAlbumFolder = false;
+			settings.playlistTracknameTemplate = "track-%position%";
+			settings.saveArtwork = false;
+			settings.tags = { multiArtistSeparator: "default" };
+		}
 
 		const abort = () => { item.isCanceled = true; };
 		signal.addEventListener("abort", abort, { once: true });
@@ -65,6 +81,7 @@ export function createDeemixRunner(
 		} finally {
 			signal.removeEventListener("abort", abort);
 		}
+		if (expired || (auth && !auth.valid())) throw new Error("Session expired");
 		if (cancelled || item.isCanceled) return "cancelled";
 		if (storageError) throw Object.assign(new Error("Storage exhausted"), { code: storageError });
 

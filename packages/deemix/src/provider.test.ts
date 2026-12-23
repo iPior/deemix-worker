@@ -1,8 +1,10 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
+import { TrackFormats } from "deezer-sdk";
+import { tagTrack } from "./utils/downloadUtils.js";
 import { Collection, Downloader, parseLink, utils, decryption } from "./index.js";
 import SpotifyPlugin from "./plugins/spotify.js";
 import { DownloadCanceled } from "./errors.js";
@@ -167,4 +169,44 @@ test("follows HTTPS Spotify pagination with a bearer token on the intended API",
 	const playlist = await plugin.getPlaylistFromWebApi("123");
 	expect(playlist?.tracks).toEqual([{ id: "track" }]);
 	expect(fixture.requests[1]?.auth).toBe("Bearer " + secret);
+});
+
+// Place private bytes on both sides of a deterministic shared allocation,
+// independent of the Node version, pool size or test execution order.
+function sharedView(bytes: Buffer) {
+	const offset = 4 + secret.length;
+	const allocation = Buffer.alloc(offset + bytes.length + secret.length);
+	// Preserve a recognizable header even if the writer reads the wrong view.
+	allocation.set(bytes.subarray(0, 4));
+	allocation.write(secret, 4);
+	allocation.set(bytes, offset);
+	allocation.write(secret, offset + bytes.length);
+	return allocation.subarray(offset, offset + bytes.length);
+}
+
+test.each([
+	[TrackFormats.MP3_128, 0x90],
+	[TrackFormats.MP3_320, 0xe0],
+])("tags only the audio view for MP3 format %i", (bitrate, header) => {
+	const audio = Buffer.alloc(4096, 0x41);
+	audio.set([0xff, 0xfb, header, 0]);
+	const path = join(dir, "track.mp3");
+	vi.spyOn(fs, "readFileSync").mockReturnValueOnce(sharedView(audio));
+	tagTrack(".mp3", path, { bitrate, album: {}, contributors: {} }, { multiArtistSeparator: "default" });
+	const output = readFileSync(path);
+	expect.soft(output.includes(secret)).toBe(false);
+	expect(output.length).toBeLessThanOrEqual(audio.length + 10 + 4096); // ID3 header and padding
+	expect(output.subarray(-audio.length).equals(audio)).toBe(true);
+});
+
+test("embeds only the cover view in ID3 artwork", () => {
+	const path = join(dir, "track.mp3");
+	const cover = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0xff, 0xd9]);
+	vi.spyOn(fs, "readFileSync")
+		.mockReturnValueOnce(Buffer.alloc(65536, 0x41))
+		.mockReturnValueOnce(sharedView(cover));
+	tagTrack(".mp3", path, { album: { embeddedCoverPath: "cover.jpg" }, contributors: {} }, { cover: true });
+	const output = readFileSync(path);
+	expect(output.includes(cover)).toBe(true);
+	expect(output.includes(secret)).toBe(false);
 });

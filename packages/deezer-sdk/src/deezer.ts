@@ -8,6 +8,7 @@ import type { User } from "./types.js";
 
 export class Deezer {
 	loggedIn: boolean;
+	private session: "guest" | "credentialed" | "expired" = "guest";
 	httpHeaders: { "User-Agent": string };
 	cookieJar: CookieJar;
 	currentUser?: User;
@@ -16,7 +17,7 @@ export class Deezer {
 	api: API;
 	gw: GW;
 
-	constructor() {
+	constructor(onLoggedOut?: () => void) {
 		this.httpHeaders = {
 			"User-Agent":
 				"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/79.0.3945.130 Safari/537.36",
@@ -29,7 +30,13 @@ export class Deezer {
 		this.selectedAccount = 0;
 
 		this.api = new API(this.cookieJar, this.httpHeaders);
-		this.gw = new GW(this.cookieJar, this.httpHeaders);
+		this.gw = new GW(this.cookieJar, this.httpHeaders, () => {
+			if (!this.loggedIn && this.session !== "credentialed") return;
+			this.loggedIn = false;
+			this.session = "expired";
+			this.gw.api_token = null;
+			onLoggedOut?.();
+		}, () => this.session === "expired");
 	}
 
 	async login(
@@ -38,6 +45,7 @@ export class Deezer {
 		reCaptchaToken: string,
 		child: string | number = 0
 	) {
+		this.session = "guest";
 		if (child && typeof child === "string") child = parseInt(child);
 
 		// Check if user already logged in
@@ -79,6 +87,7 @@ export class Deezer {
 	}
 
 	async loginViaArl(arl: string, child: string | number = 0) {
+		this.session = "guest";
 		if (child && typeof child === "string") child = parseInt(child);
 
 		// Create cookie
@@ -108,6 +117,8 @@ export class Deezer {
 	}
 
 	async _postLogin(userData) {
+		// Family account selection may need a token refresh before loggedIn is set.
+		this.session = "credentialed";
 		this.childs = [];
 		const family =
 			userData.USER.MULTI_ACCOUNT.ENABLED &&

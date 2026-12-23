@@ -1,10 +1,10 @@
 import { buildApp } from "./app.js";
 import { readConfig } from "./config.js";
-import { mockRunner } from "./queue.js";
 
 async function start() {
+	// No provider program is enabled until the activation review.
 	const { host, port, mockJobs, ...options } = readConfig(process.env);
-	const app = buildApp({ ...options, runner: mockJobs ? mockRunner : undefined });
+	const app = buildApp(options);
 	if (mockJobs) app.log.warn("Mock jobs enabled. Only synthetic files are produced.");
 	await app.listen({ host, port });
 

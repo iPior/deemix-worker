@@ -48,7 +48,6 @@ const extensions = {
 } as const;
 
 const TEMPDIR = tmpdir() + "/deemix-imgs";
-mkdirSync(TEMPDIR, { recursive: true });
 
 export class Downloader {
 	dz: Deezer;
@@ -316,31 +315,35 @@ export class Downloader {
 			this.downloadObject.extrasPath = extrasPath;
 		}
 
-		// Generate covers URLs
-		let embeddedImageFormat = `jpg-${this.settings.jpegImageQuality}`;
-		if (this.settings.embeddedArtworkPNG) embeddedImageFormat = "png";
+		// A disabled embedded cover must not fetch or cache a provider image.
+		if (this.settings.tags.cover) {
+			mkdirSync(TEMPDIR, { recursive: true });
+			// Generate covers URLs
+			let embeddedImageFormat = `jpg-${this.settings.jpegImageQuality}`;
+			if (this.settings.embeddedArtworkPNG) embeddedImageFormat = "png";
 
-		track.album.embeddedCoverURL = track.album.pic.getURL(
-			this.settings.embeddedArtworkSize,
-			embeddedImageFormat
-		);
-		let ext = track.album.embeddedCoverURL.slice(-4);
-		if (ext.charAt(0) !== ".") ext = ".jpg";
-		track.album.embeddedCoverPath = `${TEMPDIR}/${
-			track.album.isPlaylist ? "pl" + track.playlist.id : "alb" + track.album.id
-		}_${this.settings.embeddedArtworkSize}${ext}`;
-
-		// Download and cache the coverart
-		if (!this.coverQueue[track.album.embeddedCoverPath]) {
-			this.coverQueue[track.album.embeddedCoverPath] = await downloadImage(
-				track.album.embeddedCoverURL,
-				track.album.embeddedCoverPath
+			track.album.embeddedCoverURL = track.album.pic.getURL(
+				this.settings.embeddedArtworkSize,
+				embeddedImageFormat
 			);
+			let ext = track.album.embeddedCoverURL.slice(-4);
+			if (ext.charAt(0) !== ".") ext = ".jpg";
+			track.album.embeddedCoverPath = `${TEMPDIR}/${
+				track.album.isPlaylist ? "pl" + track.playlist.id : "alb" + track.album.id
+			}_${this.settings.embeddedArtworkSize}${ext}`;
+
+			// Download and cache the coverart
+			if (!this.coverQueue[track.album.embeddedCoverPath]) {
+				this.coverQueue[track.album.embeddedCoverPath] = await downloadImage(
+					track.album.embeddedCoverURL,
+					track.album.embeddedCoverPath
+				);
+			}
+			track.album.embeddedCoverPath =
+				this.coverQueue[track.album.embeddedCoverPath];
+			if (this.coverQueue[track.album.embeddedCoverPath])
+				delete this.coverQueue[track.album.embeddedCoverPath];
 		}
-		track.album.embeddedCoverPath =
-			this.coverQueue[track.album.embeddedCoverPath];
-		if (this.coverQueue[track.album.embeddedCoverPath])
-			delete this.coverQueue[track.album.embeddedCoverPath];
 
 		// Save local album art
 		if (coverPath) {

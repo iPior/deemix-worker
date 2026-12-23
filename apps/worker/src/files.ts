@@ -11,7 +11,8 @@ import type { JobRecord } from "./store.js";
 export interface JobOutput {
 	readonly directory: string;
 	track(path: string): void;
-	complete(path: string): void;
+	complete(path: string, lifetime?: AbortSignal): void;
+	drain?(): Promise<void>;
 }
 
 export function storageFull(error: unknown) {

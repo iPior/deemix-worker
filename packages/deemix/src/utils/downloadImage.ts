@@ -3,17 +3,12 @@ import { safeFailure } from "../provider.js";
 import {
 	createWriteStream,
 	existsSync,
-	mkdirSync,
 	readFileSync,
 	unlinkSync,
 } from "fs";
 import { HTTPError, ReadError, TimeoutError, default as got } from "got";
-import { tmpdir } from "os";
 import { OverwriteOption } from "../settings.js";
 import { USER_AGENT_HEADER, pipeline } from "../utils/index.js";
-
-const TEMPDIR = tmpdir() + "/deemix-imgs";
-mkdirSync(TEMPDIR, { recursive: true });
 
 export async function downloadImage(
 	url: string,

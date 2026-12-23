@@ -52,7 +52,7 @@ beforeAll(async () => {
 			received.push({ path: req.url!, cookie: req.headers.cookie, body });
 			res.statusCode = status;
 			if (redirect && received.length === 1) res.writeHead(307, { location: redirect });
-			res.end(JSON.stringify(response));
+			res.end(JSON.stringify(Array.isArray(response) ? response.shift() : response));
 		});
 		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 		const address = server.address();
@@ -167,4 +167,66 @@ test("rejects a cleartext signed media URL returned by the provider", async () =
 	const dz = new Deezer();
 	dz.currentUser = { license_token: secret };
 	await safeFailure(dz.get_track_url(secret, "MP3_128"), errors.DeezerError);
+});
+
+test("an anonymous gateway token refresh invalidates a previously authenticated session", async () => {
+	const dz = new Deezer();
+	dz.loggedIn = true;
+	dz.currentUser = { id: 1, license_token: secret };
+	response = { error: [], results: { USER: { USER_ID: 0 } } };
+	await dz.gw.get_user_data();
+	expect(dz.loggedIn).toBe(false);
+});
+
+describe.each([
+	["missing token", null],
+	["API token rejection", { GATEWAY_ERROR: "invalid api token" }],
+	["CSRF rejection", { VALID_TOKEN_REQUIRED: "Invalid CSRF token" }],
+] as const)("%s", (_, error) => {
+	test.each(["anonymous", "authenticated"])("checks the %s refresh before sending the track request", async mode => {
+		const logout = vi.fn();
+		const dz = new Deezer(logout);
+		dz.loggedIn = true;
+		if (error) dz.gw.api_token = secret;
+		const expired = mode === "anonymous";
+		response = [
+			...(error ? [{ error }] : []),
+			{ error: [], results: { USER: { USER_ID: expired ? 0 : 1 }, checkForm: "fresh" } },
+			{ error: [], results: { ok: true } },
+		];
+		const result = await dz.gw.getTrack(1).catch(error => error);
+		expect(dz.loggedIn).toBe(!expired);
+		expect(logout).toHaveBeenCalledTimes(expired ? 1 : 0);
+		const methods = fixture.destinations.map(url => new URL(url).searchParams.get("method"));
+		expect(methods).toEqual([
+			...(error ? ["song.getData"] : []), "deezer.getUserData", ...(expired ? [] : ["song.getData"]),
+		]);
+		if (expired) expect(result).toBeInstanceOf(errors.GWAPIError);
+		else expect(result).toEqual({ ok: true });
+	});
+});
+
+test("does not send later gateway work after explicit session loss", async () => {
+	const dz = new Deezer();
+	dz.loggedIn = true;
+	response = { error: [], results: { USER: { USER_ID: 0 }, checkForm: "anonymous" } };
+	await dz.gw.get_user_data();
+	expect(dz.loggedIn).toBe(false);
+	await dz.gw.getTrack(2).catch(() => {});
+	expect(fixture.destinations).toHaveLength(1);
+});
+
+test("stops an anonymous token refresh during family account selection before sending the lookup", async () => {
+	const dz = new Deezer();
+	response = [
+		{ error: [], results: { USER: { USER_ID: 1, MULTI_ACCOUNT: { ENABLED: true } } } },
+		{ error: [], results: { USER: { USER_ID: 0 }, checkForm: "anonymous" } },
+		{ error: [], results: [] },
+	];
+	const result = await dz.loginViaArl(secret).catch(error => error);
+	expect(fixture.destinations.map(url => new URL(url).searchParams.get("method"))).toEqual([
+		"deezer.getUserData", "deezer.getUserData",
+	]);
+	expect(result).toBeInstanceOf(errors.GWAPIError);
+	expect(dz.loggedIn).toBe(false);
 });
