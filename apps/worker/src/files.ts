@@ -11,7 +11,7 @@ import type { JobRecord } from "./store.js";
 export interface JobOutput {
 	readonly directory: string;
 	track(path: string): void;
-	complete(path: string, lifetime?: AbortSignal): void;
+	complete(path: string, lifetime?: AbortSignal, inspect?: (chunk?: Buffer) => void): void;
 	drain?(): Promise<void>;
 }
 
@@ -228,7 +228,7 @@ export class JobFiles {
 		}
 	}
 
-	async register(path: string, signal: AbortSignal) {
+	async register(path: string, signal: AbortSignal, inspect?: (chunk?: Buffer) => void) {
 		const root = this.checkDirectory();
 		const relativePath = RelativePathSchema.parse(relative(root, path).split(sep).join("/"));
 		if (join(root, relativePath) !== path || /\.(?:part|tmp|temp|partial)$/i.test(path)) {
@@ -240,7 +240,11 @@ export class JobFiles {
 		try {
 			if (signal.aborted) return;
 			const stream = handle.createReadStream({ autoClose: false, signal });
-			for await (const chunk of stream) hash.update(chunk);
+			for await (const chunk of stream) {
+				inspect?.(chunk);
+				hash.update(chunk);
+			}
+			inspect?.();
 			if (stream.bytesRead !== stat.size || !sameVersion(stat, this.checkPath(relativePath).stat)) {
 				throw new Error("Incomplete file");
 			}

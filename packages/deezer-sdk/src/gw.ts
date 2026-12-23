@@ -1,3 +1,4 @@
+import type { ProviderTransport } from "./transport.js";
 import got from "got";
 import { providerHooks } from "./transport.js";
 import {
@@ -86,13 +87,14 @@ export class GW {
 		cookieJar, headers,
 		private readonly onLoggedOut?: () => void,
 		private readonly sessionExpired?: () => boolean,
+		private readonly transport?: ProviderTransport,
 	) {
 		this.httpHeaders = headers;
 		this.cookieJar = cookieJar;
 		this.api_token = null;
 	}
 
-	async api_call(method: string, args?: any, params?: any): Promise<any> {
+	async api_call(method: string, args?: any, params?: any, repeated = false): Promise<any> {
 		if (args === undefined) args = {};
 		if (params === undefined) params = {};
 		if (!this.api_token && method !== "deezer.getUserData")
@@ -109,7 +111,11 @@ export class GW {
 		};
 		let result_json;
 		try {
-			result_json = await got
+			if (this.transport) {
+				const url = new URL("https://www.deezer.com/ajax/gw-light.php");
+				url.search = new URLSearchParams(p).toString();
+				result_json = await this.transport.json("gateway", url, args, await this.cookieJar.getCookieString(url.href));
+			} else result_json = await got
 				.post("https://www.deezer.com/ajax/gw-light.php", {
 					searchParams: p,
 					json: args,
@@ -119,6 +125,7 @@ export class GW {
 				})
 				.json();
 		} catch (e) {
+			if (this.transport) throw new GWAPIError();
 			if (
 				[
 					"ECONNABORTED",
@@ -140,10 +147,13 @@ export class GW {
 				JSON.stringify(result_json.error) ===
 					'{"VALID_TOKEN_REQUIRED":"Invalid CSRF token"}'
 			) {
+				if (method === "deezer.getUserData") this.transport?.deny();
+				this.transport?.retry(repeated);
 				this.api_token = await this._get_token();
-				return this.api_call(method, args, params);
+				return this.api_call(method, args, params, true);
 			}
 			if (result_json.payload && result_json.payload.FALLBACK) {
+				this.transport?.deny();
 				Object.keys(result_json.payload.FALLBACK).forEach((key) => {
 					args[key] = result_json.payload.FALLBACK[key];
 				});
@@ -227,12 +237,21 @@ export class GW {
 		});
 	}
 
+	private validateTracks(body: { data?: GWTrack[]; total?: number; next?: unknown }) {
+		if (!this.transport) return;
+		if (!Array.isArray(body?.data) || body.data.length > this.transport.trackLimit ||
+			(body.total !== undefined && body.total !== body.data.length) || body.next ||
+			body.data.some(track => !Number.isSafeInteger(track?.SNG_ID) &&
+				!(typeof track?.SNG_ID === "string" && /^-?\d+$/.test(track.SNG_ID)))) this.transport.deny();
+	}
+
 	async get_album_tracks(alb_id) {
 		const tracks_array: any[] = [];
 		const body = await this.api_call("song.getListByAlbum", {
 			ALB_ID: alb_id,
-			nb: -1,
+			nb: this.transport ? this.transport.trackLimit + 1 : -1,
 		});
+		this.validateTracks(body);
 		body.data.forEach((track) => {
 			const _track = track;
 			_track.POSITION = body.data.indexOf(track);
@@ -261,6 +280,7 @@ export class GW {
 			ART_ID: art_id,
 			nb: limit,
 		});
+		this.validateTracks(body);
 		body.data.forEach((track) => {
 			track.POSITION = body.data.indexOf(track);
 			tracks_array.push(track);
@@ -287,6 +307,7 @@ export class GW {
 	get_playlist_page(playlist_id) {
 		return this.api_call("deezer.pagePlaylist", {
 			PLAYLIST_ID: playlist_id,
+			...(this.transport && { nb: this.transport.trackLimit + 1 }),
 			lang: "en",
 			header: true,
 			tab: 0,
@@ -297,8 +318,9 @@ export class GW {
 		const tracks_array: any[] = [];
 		const body = await this.api_call("playlist.getSongs", {
 			PLAYLIST_ID: playlist_id,
-			nb: -1,
+			nb: this.transport ? this.transport.trackLimit + 1 : -1,
 		});
+		this.validateTracks(body);
 		body.data.forEach((track) => {
 			track.POSITION = body.data.indexOf(track);
 			tracks_array.push(track);

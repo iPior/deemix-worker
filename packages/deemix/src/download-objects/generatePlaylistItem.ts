@@ -53,9 +53,13 @@ export async function generatePlaylistItem(
 		}
 	}
 
+	if (dz.transport && (!Number.isSafeInteger(playlistAPI.nb_tracks) || playlistAPI.nb_tracks < 0 ||
+		playlistAPI.nb_tracks > dz.transport.trackLimit || (playlistAPI.tracks &&
+			(!Array.isArray(playlistAPI.tracks.data) || playlistAPI.tracks.data.length > dz.transport.trackLimit)))) dz.transport.deny();
 	if (!playlistTracksAPI) {
 		playlistTracksAPI = await dz.gw.get_playlist_tracks(id);
 	}
+	if (dz.transport && playlistTracksAPI.length !== playlistAPI.nb_tracks) dz.transport.deny();
 	playlistAPI.various_artist = await dz.api.get_artist(5080); // Useful for save as compilation
 
 	const totalSize = playlistTracksAPI.length;

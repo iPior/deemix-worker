@@ -354,7 +354,7 @@ export class JobQueue {
 				files.track(path);
 			},
 			drain: () => pending,
-			complete(path, lifetime) {
+			complete(path, lifetime, inspect) {
 				if (!accepting || signal.aborted) return;
 				try {
 					files.track(path);
@@ -366,7 +366,7 @@ export class JobQueue {
 				pending = pending.then(async () => {
 					const active = lifetime ? AbortSignal.any([signal, lifetime]) : signal;
 					if (active.aborted) return;
-					const file = await files.register(path, active);
+					const file = await files.register(path, active, inspect);
 					if (file && !active.aborted) {
 						state.publish({ type: "fileReady", data: file.entry }, { files: [...state.record.files, file] });
 					}

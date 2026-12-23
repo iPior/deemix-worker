@@ -134,6 +134,9 @@ A path alone does nothing. Neither health nor mock mode reads it. No CLI or
 runtime setting can open the provider gate. Keep the worker bearer separate.
 See [provider authentication](docs/PROVIDER-SECURITY.md#worker-authentication)
 for the offline tests, rotation, expiry and outstanding activation checks.
+Phase 11A includes a [disposable Docker rehearsal](docs/DOCKER.md#offline-provider-rehearsal).
+All tests use local fixtures. Phase 11B requires separate approval after review
+and merge. Do not provision real credentials for this build.
 
 The worker serves plain HTTP. Keep it on loopback or explicitly choose an
 address on a trusted private network. For TLS, put a reverse proxy in front

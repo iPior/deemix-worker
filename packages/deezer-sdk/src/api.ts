@@ -1,3 +1,4 @@
+import type { ProviderTransport } from "./transport.js";
 import got from "got";
 import { providerHooks } from "./transport.js";
 import { CookieJar } from "tough-cookie";
@@ -22,18 +23,22 @@ export class API {
 	cookieJar: CookieJar;
 	access_token: string | null;
 
-	constructor(cookieJar: CookieJar, headers: { "User-Agent": string }) {
+	constructor(cookieJar: CookieJar, headers: { "User-Agent": string }, private readonly transport?: ProviderTransport) {
 		this.httpHeaders = headers;
 		this.cookieJar = cookieJar;
 		this.access_token = null;
 	}
 
-	async call(endpoint: string, args: APIArgs = {}): Promise<unknown> {
+	async call(endpoint: string, args: APIArgs = {}, repeated = false): Promise<unknown> {
 		if (this.access_token) args = { ...args, access_token: this.access_token };
 
 		let response;
 		try {
-			response = await got
+			if (this.transport) {
+				const url = new URL("https://api.deezer.com/" + endpoint);
+				for (const [key, value] of Object.entries(args)) url.searchParams.set(key, String(value));
+				response = await this.transport.json("api", url);
+			} else response = await got
 				.get("https://api.deezer.com/" + endpoint, {
 					searchParams: args,
 					cookieJar: this.cookieJar,
@@ -42,6 +47,7 @@ export class API {
 				})
 				.json();
 		} catch (e) {
+			if (this.transport) throw new APIError("Deezer API request failed");
 			if (
 				[
 					"ECONNABORTED",
@@ -52,7 +58,7 @@ export class API {
 				].includes(e.code)
 			) {
 				await new Promise((resolve) => setTimeout(resolve, 2000)); // sleep(2000ms)
-				return this.call(endpoint, args);
+				return this.call(endpoint, args, true);
 			}
 			throw new APIError("Deezer API request failed");
 		}
@@ -61,13 +67,16 @@ export class API {
 			switch (response.error.code) {
 				case 4:
 				case 700:
+					this.transport?.retry(repeated);
 					await new Promise((resolve) => setTimeout(resolve, 5000));
-					return this.call(endpoint, args);
+					return this.call(endpoint, args, true);
 				case 100:
 					throw new ItemsLimitExceededException("Item limit exceeded");
 				case 200:
+					this.transport?.deny();
 					throw new PermissionException("Permission denied");
 				case 300:
+					this.transport?.deny();
 					throw new InvalidTokenException("Invalid access token");
 				case 500:
 					throw new WrongParameterException("Invalid parameter");
@@ -281,7 +290,7 @@ export class API {
 	// -----===== Playlists =====-----
 
 	get_playlist(playlist_id) {
-		return this.call(`playlist/${playlist_id}`);
+		return this.call(`playlist/${playlist_id}`, this.transport ? { limit: this.transport.trackLimit + 1 } : {});
 	}
 
 	get_playlist_comments(album_id, options: APIOptions = {}) {

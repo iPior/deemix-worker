@@ -63,6 +63,10 @@ async function generateDownloadObject(
 	let link_type: string | null = null;
 	let link_id: string | null = null;
 
+	// Restricted sessions cannot enter short-link resolution or plugins.
+	if (dz.transport && !/^https:\/\/(?:www\.)?deezer\.com\/(?:[a-z]{2}\/)?playlist\/[1-9]\d*\/?$/.test(link)) {
+		dz.transport.deny();
+	}
 	[link, link_type, link_id] = await parseLink(link);
 
 	// Link is not deezer - try to find a plugin that can handle it

@@ -1,3 +1,4 @@
+import type { ProviderTransport } from "./transport.js";
 import { API } from "./api.js";
 import { DeezerError, WrongGeolocation, WrongLicense } from "./errors.js";
 import { GW } from "./gw.js";
@@ -17,7 +18,7 @@ export class Deezer {
 	api: API;
 	gw: GW;
 
-	constructor(onLoggedOut?: () => void) {
+	constructor(onLoggedOut?: () => void, readonly transport?: ProviderTransport) {
 		this.httpHeaders = {
 			"User-Agent":
 				"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/79.0.3945.130 Safari/537.36",
@@ -29,14 +30,14 @@ export class Deezer {
 		this.childs = [];
 		this.selectedAccount = 0;
 
-		this.api = new API(this.cookieJar, this.httpHeaders);
+		this.api = new API(this.cookieJar, this.httpHeaders, transport);
 		this.gw = new GW(this.cookieJar, this.httpHeaders, () => {
 			if (!this.loggedIn && this.session !== "credentialed") return;
 			this.loggedIn = false;
 			this.session = "expired";
 			this.gw.api_token = null;
 			onLoggedOut?.();
-		}, () => this.session === "expired");
+		}, () => this.session === "expired", transport);
 	}
 
 	async login(
@@ -48,6 +49,7 @@ export class Deezer {
 		this.session = "guest";
 		if (child && typeof child === "string") child = parseInt(child);
 
+		this.transport?.deny();
 		// Check if user already logged in
 		let userData = await this.gw.get_user_data();
 		if (!userData || (userData && Object.keys(userData).length === 0)) {
@@ -201,23 +203,26 @@ export class Deezer {
 		const result: (DeezerError | string | null)[] = [];
 
 		try {
-			response = await got
-				.post("https://media.deezer.com/v1/get_url", {
-					headers: this.httpHeaders,
-					cookieJar: this.cookieJar,
-					hooks: providerHooks("https://media.deezer.com"),
-					json: {
-						license_token: this.currentUser.license_token,
-						media: [
-							{
-								type: "FULL",
-								formats: [{ cipher: "BF_CBC_STRIPE", format }],
-							},
-						],
-						track_tokens,
+			const json = {
+				license_token: this.currentUser.license_token,
+				media: [
+					{
+						type: "FULL",
+						formats: [{ cipher: "BF_CBC_STRIPE", format }],
 					},
-				})
-				.json();
+				],
+				track_tokens,
+			};
+			response = this.transport
+				? await this.transport.json("media", new URL("https://media.deezer.com/v1/get_url"), json)
+				: await got
+					.post("https://media.deezer.com/v1/get_url", {
+						headers: this.httpHeaders,
+						cookieJar: this.cookieJar,
+						hooks: providerHooks("https://media.deezer.com"),
+						json,
+					})
+					.json();
 		} catch {
 			return [];
 		}
@@ -231,7 +236,8 @@ export class Deezer {
 						result.push(new DeezerError("Media request rejected"));
 					}
 				} else if (data.media) {
-					result.push(providerUrl(data.media[0].sources[0].url).href);
+					const source = data.media?.[0]?.sources?.[0]?.url;
+					result.push((this.transport ? this.transport.destination(source) : providerUrl(source)).href);
 				} else result.push(null);
 			});
 		}

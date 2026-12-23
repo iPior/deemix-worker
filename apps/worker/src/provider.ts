@@ -1,3 +1,5 @@
+import { capacity, inspectAudio } from "./trial-storage.js";
+import { storageFull } from "./files.js";
 import { fork } from "node:child_process";
 import { join } from "node:path";
 import type { JobSummary, QueuedJob } from "@deemix-worker/protocol";
@@ -13,7 +15,7 @@ export interface ProviderProgram {
 export type ProviderMessage =
 	| { type: "authenticated" }
 	| { type: "progress"; percent: number }
-	| { type: "file"; name: string }
+	| { type: "file" | "own"; name: string }
 	| { type: "done"; result: JobSummary | "cancelled" }
 	| { type: "failed" | "storage" };
 
@@ -24,12 +26,13 @@ export interface ProviderRequest {
 }
 
 const loginLimit = 30_000;
-const jobLimit = 3_600_000;
+const jobLimit = 900_000;
 
-export function providerRunner(program: ProviderProgram, credential: () => string): JobRunner {
+export function providerRunner(program: ProviderProgram, credential: () => string, privateValues: string[] = []): JobRunner {
 	return async (job, signal, progress, output) => {
 		const start = performance.now();
 		const directory = output.directory;
+		capacity(directory);
 		const request: ProviderRequest = { job, directory, arl: credential() };
 		signal.throwIfAborted();
 		const child = fork(program.entry, [], {
@@ -37,7 +40,7 @@ export function providerRunner(program: ProviderProgram, credential: () => strin
 			env: { DEEMIX_MUSIC_DIR: directory },
 			stdio: ["ignore", "ignore", "ignore", "ipc"],
 		});
-		const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
+		const closed = new Promise<number | null>(resolve => child.once("close", resolve));
 		const lifetime = new AbortController();
 		let result: JobSummary | "cancelled" | undefined;
 		let full = false;
@@ -68,8 +71,23 @@ export function providerRunner(program: ProviderProgram, credential: () => strin
 					child.send("run");
 				} else if (!authenticated) fail();
 				else if (message.type === "progress") progress(message.percent);
-				else if (message.type === "file" && /^track-\d+\.(mp3|flac)$/.test(message.name)) {
-					output.complete(join(directory, message.name), lifetime.signal);
+				else if ((message.type === "file" || message.type === "own") && /^track-0[1-5]\.(mp3|flac)$/.test(message.name)) {
+					const path = join(directory, message.name);
+					if (message.type === "own") {
+						output.track(path);
+						child.send(message.name);
+					} else {
+						const inspect = inspectAudio(message.name, [request.arl, directory, ...privateValues]);
+						output.complete(path, lifetime.signal, chunk => {
+							try {
+								if (remaining() <= 0) fail();
+								inspect(chunk);
+							} catch (error) {
+								fail();
+								throw error;
+							}
+						});
+					}
 				} else if (message.type === "done") {
 					result = message.result;
 					child.kill("SIGKILL");
@@ -77,7 +95,8 @@ export function providerRunner(program: ProviderProgram, credential: () => strin
 					full = message.type === "storage";
 					fail();
 				}
-			} catch {
+			} catch (error) {
+				full ||= storageFull(error);
 				fail();
 			}
 		});
@@ -85,10 +104,12 @@ export function providerRunner(program: ProviderProgram, credential: () => strin
 			try {
 				if (remaining() <= 0) fail();
 				else child.send(request);
-			} catch {
+			} catch (error) {
+				full ||= storageFull(error);
 				fail();
 			}
-			await closed;
+			const code = await closed;
+			full ||= code === 2;
 			if (!result) fail();
 			await output.drain?.();
 			if (signal.aborted) return "cancelled";

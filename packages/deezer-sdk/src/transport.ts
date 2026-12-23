@@ -24,3 +24,15 @@ export function providerHooks(destination: string, ...publicOrigins: string[]): 
 	}
 	return { beforeRequest: [check], beforeRedirect: [check] };
 }
+
+/** A restricted session has one transport for its entire lifetime, including
+ * optional lookups. The caller owns resource accounting and terminal denial. */
+export interface ProviderTransport {
+	readonly trackLimit: number;
+	deny(): never;
+	retry(repeated: boolean): void;
+	json(kind: "api" | "gateway" | "media", url: URL, body?: unknown, cookie?: string): Promise<unknown>;
+	destination(input: string): URL;
+	stream(input: string): AsyncIterable<Buffer>;
+	write(path: string, chunks: AsyncIterable<Buffer>): Promise<void>;
+}

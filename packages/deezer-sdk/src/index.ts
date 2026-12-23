@@ -6,4 +6,4 @@ export * as utils from "./utils.js";
 export * as errors from "./errors.js";
 export { setDeezerCacheDir } from "./store.js";
 export { type DeezerTrack } from "./schema/track-schema.js";
-export { providerHooks, providerUrl } from "./transport.js";
+export { providerHooks, providerUrl, type ProviderTransport } from "./transport.js";

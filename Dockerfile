@@ -11,6 +11,7 @@ COPY packages/deezer-sdk/package.json packages/deezer-sdk/
 RUN corepack enable && pnpm --version
 
 FROM manifests AS build
+ENV TURBO_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1
 RUN pnpm install --frozen-lockfile
 COPY turbo.json ./
 COPY apps ./apps

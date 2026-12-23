@@ -50,7 +50,7 @@ covers provisioning, rotation, expiry, revocation and the evidence required
 before an isolated live test. Mock mode writes only synthetic bytes.
 
 Run `pnpm run ci` with Node.js 24 and pnpm to lint, type-check, build and test.
-Protocol, worker and remote CLI tests run offline. Two existing SDK tests use live metadata requests.
+Provider tests use synthetic responses, including both SDK track lookups.
 
 ## Target Architecture
 
@@ -207,10 +207,13 @@ resume from its last received event.
 10. Complete offline. Worker-only file authentication, rotation, expiry,
     cancellation and restart isolation integrate with the adapter. The
     [activation checks](PROVIDER-SECURITY.md#activation-checks) still block live use.
-11. Test with authorized accounts and content in an isolated environment.
-    Verify progress, cancellation, transfers and recovery without exposing secrets.
-12. Enforce storage quotas, response and job limits, retry budgets, rate limits
-    and outbound network restrictions before general use.
+11. Phase 11A isolates and bounds the offline trial. Run the
+    [Docker rehearsal](DOCKER.md#offline-provider-rehearsal) with synthetic credentials.
+    Phase 11B requires independent review and merge of 11A, explicit live
+    approval and a separate change. Only then test authorized content,
+    transfers, cancellation and recovery, and restore the disabled state.
+12. Set general multi-job quotas, service-wide rate limits, monitoring and
+    production deployment controls. Keep trial limits in force.
 13. Prepare distribution of the CLI and worker image with version compatibility,
     release integrity checks, upgrade instructions and GPL attribution.
 14. Deploy privately with TLS, monitoring, redacted logs, alerts, backup
@@ -218,7 +221,7 @@ resume from its last received event.
 
 ## Open Decisions
 
-- Define production storage quotas before enabling live downloads. Mock files
+- Verify durable trial filesystem quotas before any live connection. Mock files
   are bounded and storage exhaustion fails the job with `INSUFFICIENT_STORAGE`.
 
 ## Constraints

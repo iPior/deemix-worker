@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
 	chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
@@ -89,3 +89,16 @@ test.each(["", "\n", "\r\n"])("accepts a private cookie with optional final newl
 	chmodSync(file, 0o400);
 	expect(readConfig(env, program).runner).toBeTypeOf("function");
 });
+
+test("the Node entry refuses provider mode before credential access, storage, listening or outbound connections", () => {
+	const { env, write, data } = fixture();
+	write(randomUUID());
+	const guard = new URL("../../../docker/trial/guard.mjs", import.meta.url).href;
+	const result = spawnSync(process.execPath, ["--import", "tsx", "--import", guard, "src/index.ts"], {
+		env, timeout: 10_000, encoding: "utf8",
+	});
+	expect(result.status).toBe(1);
+	expect(result.stderr.trim()).toBe("Worker startup failed. Check worker configuration.");
+	expect(result.stdout).toBe("");
+	expect(existsSync(data)).toBe(false);
+}, 15_000);
