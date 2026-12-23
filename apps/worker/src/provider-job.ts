@@ -1,3 +1,5 @@
+import { TrialTransport } from "./trial-transport.js";
+import { trialWriter } from "./trial-storage.js";
 import { basename, join } from "node:path";
 import { Deezer } from "deezer-sdk";
 import { createDeemixRunner } from "./deemix.js";
@@ -23,7 +25,18 @@ export function serveProvider(generate?: Parameters<typeof createDeemixRunner>[1
 		// Stop this one-job child synchronously. The parent treats closure
 		// without a result as a private failure and waits before advancing.
 		const fail = () => process.exit(1);
-		const session = new Deezer(fail);
+		const own = (name: string) => new Promise<void>(resolve => {
+			function confirm(value: unknown) {
+				if (value !== name) return;
+				process.off("message", confirm);
+				resolve();
+			}
+			process.on("message", confirm);
+			send({ type: "own", name });
+		});
+		const secrets = [arl, directory];
+		const writer = trialWriter(directory, own, fail, () => process.exit(2), secrets);
+		const session = new Deezer(fail, new TrialTransport(fail, writer, secrets));
 		try {
 			if (!await session.loginViaArl(arl) || !authenticated(session)) return send({ type: "failed" });
 		} catch {

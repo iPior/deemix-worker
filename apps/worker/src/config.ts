@@ -49,7 +49,7 @@ export function readConfig(env: NodeJS.ProcessEnv, program?: ProviderProgram) {
 		if (mockJobs || !program || !path) throw new Error("Provider jobs unavailable");
 		const credential = () => readArl(path, token, dataDir);
 		credential(); // Fail before opening storage or recovering jobs. Never cache the value.
-		runner = providerRunner(program, credential);
+		runner = providerRunner(program, credential, [token, path]);
 	}
 	return {
 		host, port: Number(port), token, mockJobs, runner, dataDir, provider,

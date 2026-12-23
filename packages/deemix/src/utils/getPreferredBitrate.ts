@@ -96,7 +96,7 @@ export async function getPreferredBitrate(
 			}
 		}
 		// Fallback to old method
-		if (!url && feelingLucky) {
+		if (!url && feelingLucky && !dz.transport) {
 			url = generateCryptedStreamURL(
 				track.id,
 				track.MD5,
@@ -152,22 +152,24 @@ export async function getPreferredBitrate(
 			feelingLucky
 		);
 		let newTrack;
-		do {
-			if (!url && hasAlternative) {
-				newTrack = await dz.gw.get_track_with_fallback(currentTrack.fallbackID);
-				newTrack = map_track(newTrack);
-				currentTrack = new Track();
-				currentTrack.parseEssentialData(newTrack);
-				hasAlternative = currentTrack.fallbackID !== 0;
-			}
-			if (!url)
-				url = await getCorrectURL(
-					currentTrack,
-					formatName,
-					formatNumber,
-					feelingLucky
-				);
-		} while (!url && hasAlternative);
+		if (!dz.transport) {
+			do {
+				if (!url && hasAlternative) {
+					newTrack = await dz.gw.get_track_with_fallback(currentTrack.fallbackID);
+					newTrack = map_track(newTrack);
+					currentTrack = new Track();
+					currentTrack.parseEssentialData(newTrack);
+					hasAlternative = currentTrack.fallbackID !== 0;
+				}
+				if (!url)
+					url = await getCorrectURL(
+						currentTrack,
+						formatName,
+						formatNumber,
+						feelingLucky
+					);
+			} while (!url && hasAlternative);
+		}
 
 		if (url) {
 			if (newTrack) track.parseEssentialData(newTrack);

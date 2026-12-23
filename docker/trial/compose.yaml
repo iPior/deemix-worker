@@ -1,0 +1,47 @@
+x-isolation: &isolation
+  image: ${TRIAL_IMAGE:?Run the offline rehearsal}
+  network_mode: none
+  read_only: true
+  user: "1000:1000"
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  healthcheck:
+    disable: true
+  ulimits:
+    core: 0
+  environment:
+    DO_NOT_TRACK: "1"
+    TURBO_TELEMETRY_DISABLED: "1"
+  tmpfs:
+    - /tmp:size=16m,mode=0700,uid=1000,gid=1000,noexec,nosuid,nodev
+
+services:
+  trial:
+    <<: *isolation
+    command: ["sleep", "infinity"]
+    volumes:
+      - ${TRIAL_PRIVATE:?Missing temporary directory}:/private:ro
+      - .:/rehearsal:ro
+      - trial-data:/data
+      - small:/small
+  rollback:
+    <<: *isolation
+    command: ["node", "apps/worker/dist/index.js"]
+    environment:
+      WORKER_TOKEN: ${TRIAL_BEARER:?Missing synthetic token}
+      WORKER_MOCK_JOBS: "true"
+    volumes:
+      - mock-data:/data
+
+volumes:
+  trial-data:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=1g,mode=0700,uid=1000,gid=1000,nosuid,nodev,noexec
+  small:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=8m,mode=0700,uid=1000,gid=1000,nosuid,nodev,noexec
+  mock-data:

@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, Downloader, generateDownloadObject, type Listener } from "deemix";
+import { Collection, DEFAULT_SETTINGS, Downloader, generateDownloadObject, type Listener } from "deemix";
 import { TrackFormats, type Deezer } from "deezer-sdk";
 import { storageFull } from "./files.js";
 import type { JobRunner } from "./queue.js";
@@ -55,6 +55,8 @@ export function createDeemixRunner(
 		if (expired || (auth && !auth.valid())) throw new Error("Session expired");
 		if (signal.aborted || cancelled) return "cancelled";
 		if (Array.isArray(item) || item.type !== "playlist") throw new Error("Expected a single playlist");
+		if (session.transport && (!(item instanceof Collection) || !Array.isArray(item.collection?.tracks) || item.size !== item.collection.tracks.length ||
+			item.size > session.transport.trackLimit)) session.transport.deny();
 		const settings = structuredClone(DEFAULT_SETTINGS);
 		settings.downloadLocation = output.directory;
 		settings.maxBitrate = format;

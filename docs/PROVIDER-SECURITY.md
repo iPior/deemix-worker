@@ -2,7 +2,9 @@
 
 Phase 9 covers outbound traffic from `deezer-sdk` and `deemix`, including the
 legacy local CLI's provider integrations. Phase 10 adds an offline worker authentication
-path. The shipped worker still requires explicit mock mode for job routes. The worker's
+path. Phase 11A restricts that path further. The table below describes the
+shared local integrations. The [worker trial](#offline-trial-policy) has
+a narrower policy. The shipped worker still requires explicit mock mode for job routes. The worker's
 bearer token authenticates the remote CLI and must never double as a provider
 credential. The CLI's loopback HTTP policy is unchanged.
 
@@ -63,12 +65,12 @@ restores the old transport and diagnostic risks.
   directory and backups. Never copy these files into the worker image or
   data volume. Storage migration, rotation and revocation remain separate work.
 
-## Production dependencies on 2026-12-21
+## Production dependencies on 2026-12-22
 
 The frozen workspace graph can be reproduced with
 `pnpm --filter deezer-sdk --filter deemix list --prod --depth=Infinity`.
 The SDK directly uses got 14.4.7, nanostores 0.11.3, tough-cookie 4.1.4 and
-Zod 3.23.8. The engine uses the workspace SDK, got 14.4.7, tough-cookie 4.1.4,
+Zod 4.6.7. The engine uses the workspace SDK, got 14.4.7, tough-cookie 4.1.4,
 @spotify/web-api-ts-sdk 1.2.0, async 3.2.6, browser-id3-writer 6.3.0,
 html-entities 2.6.0 and metaflac-js2 1.0.8.
 
@@ -78,10 +80,11 @@ including transitive dependencies. Three findings appeared before the update.
 | Advisory | Exposure and disposition |
 | --- | --- |
 | [High, probe-image-size SVG parsing](https://github.com/advisories/GHSA-gjj5-9665-rwrc) | The engine supplies downloaded artwork to metaflac-js2, which probes image bytes before checking the MIME type. Updated 7.2.3 to 7.5.0 within its existing range. The fix starts at 7.4.0. |
-| [High, Zod collection validation](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5) | The SDK validates remote track data with Zod 3.23.8. Its array schemas have no explicit length limits. Large or nested responses can still consume memory. The registry lists a fix in 4.6.6, requiring a separate major upgrade and schema compatibility tests. |
-| [Moderate, semver range parsing](https://github.com/advisories/GHSA-rfgr-cjwv-66j6) | Outside both provider packages, Fastify uses semver 7.7.2 to check plugin version requirements at registration. No path from provider responses or job submissions to these ranges was identified. Track 7.8.6 or newer in worker dependency maintenance. |
+| [High, Zod collection validation](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5) | Migrated SDK 3.23.8 to 4.6.7, matching the protocol. Offline tests cover track and nested alternative validation. |
+| [Moderate, semver range parsing](https://github.com/advisories/GHSA-rfgr-cjwv-66j6) | Updated 7.7.2 to 7.8.6 within Fastify's declared range. |
+| [High, HTTP cache matching](https://github.com/advisories/GHSA-f27v-pv5m-c5g6) | The fresh baseline found a third outstanding advisory through got and cacheable-request. Updated http-cache-semantics 4.2.0 to 4.3.0. |
 
-The remaining two findings require follow-up. This check excludes development
+The updated production audit reported no known vulnerabilities. Repeat it before any live decision. This check excludes development
 dependencies, the base OS, external services and unknown vulnerabilities.
 It provides no security certification.
 
@@ -122,7 +125,7 @@ For a future approved isolated trial, use these controls.
 
 Each job creates a fresh SDK instance and calls `loginViaArl` once. The
 adapter requires an authenticated user and license token. A 30-second
-login limit and a one-hour total limit run from dequeue, including SDK
+login limit and a 15-minute total limit run from dequeue, including SDK
 retries. The worker kills the child on timeout, cancellation or shutdown
 and waits for closure before advancing. No session is reused. Explicit
 logout, anonymous gateway refresh, login failure or deadline produces
@@ -139,6 +142,60 @@ application IDs. Each mode resumes only its own queued jobs and fails its
 interrupted running job. Provider output uses playlist positions for names
 and disables metadata tags, artwork, command hooks and diagnostic sidecars.
 
+### Offline trial policy
+
+The child installs the restricted transport before login. API metadata goes
+to `api.deezer.com`, the session cookie only to `www.deezer.com`, and media
+requests to `media.deezer.com`. Each connection uses HTTPS on port 443.
+All DNS answers must pass public address checks. The child connects to one
+validated address, verifies TLS against the original hostname and checks the
+peer before submitting HTTP. It uses neither a proxy nor pooled sockets.
+The exact CDN list is empty. Media streams therefore fail closed outside
+synthetic fixtures. Streams have no credentials in headers. Artwork, alternate
+probes, short links, plugins, sidecars and alternate track searches are disabled.
+The child waits for the peer to close and verifies framing and declared lengths
+before accepting a response or following a redirect. It inspects every
+response header within a 16 KiB limit. Transfer-Encoding must be absent or
+a single chunked coding. Repeated fields, coding chains and other transfer
+codings stop the job before body processing. It stops on account or
+permission errors, including during optional lookups. Gateway token refresh
+requires a usable token and the same positive numeric account ID as login.
+When present, embedded playlist tracks must match the declared size and
+gateway ordering. Every restricted track page requires a complete list with
+no continuation. Track IDs must be nonzero safe integers or their canonical
+decimal strings, including negative local IDs. The gateway validates the
+whole page before assigning positions.
+
+| Scope | Maximum |
+| --- | --- |
+| Playlist | 5 tracks. Request 6 to detect overflow. Reject inconsistent counts and incomplete pages. |
+| Metadata | 2 MiB per response, 16 container levels and 512 entries per container before schema validation |
+| Media | 128 MiB per response |
+| Job network | 512 MiB total body bytes including redirects and errors, 64 attempts, 15 seconds inactivity |
+| Redirects and retries | 2 same-origin redirects per public GET chain. No credential replay. At most one retry per operation for API transient errors or gateway token refresh, 3 per job. |
+| Job storage | 512 MiB payload, 1 GiB dedicated filesystem and 64 MiB reserved for state and recovery |
+
+Admission requires free space for the entire payload and reserve. A stopped
+worker may leave unregistered entries. The child waits for an ownership
+record before writing payload. Preserve unknown files for private inspection.
+Only remove known abandoned data after stopping writers and checking the
+manifest, file identities and active readers. If the store itself cannot
+commit, stop accepting work and recover the last committed state after
+restoring capacity.
+
+The scanner checks the stream and then the exact file being hashed. It
+rejects recognized URLs, known private values, common source tags and invalid
+headers. The child remembers original and refreshed gateway, license and
+track tokens only in memory. It limits the private list to 128 values and
+each observed token to 4096 bytes. It checks each chunk before writing and
+rescans the private file if new tokens arrive during the write. Bytes already
+written before a token becomes known can remain in private temporary storage
+until cleanup. Only FLAC with a final STREAMINFO block is accepted. These checks
+can reject legitimate files and cannot detect arbitrary encoded or hidden
+data. Treat all media, temporary data and backups as private. Synthetic
+header fixtures exercise the pipeline without establishing audio quality
+or live format compatibility.
+
 ### Offline verification
 
 Use Node 24, the pinned pnpm and OpenSSL. After a frozen install, run from
@@ -146,13 +203,12 @@ the repository root with no account or provider settings.
 
 ```bash
 pnpm exec turbo run build --filter=@deemix-worker/worker
-pnpm --filter deezer-sdk exec vitest run src/tests/provider.test.ts
+pnpm --filter deezer-sdk test
 pnpm --filter deemix exec vitest run src/provider.test.ts src/downloader.test.ts
-pnpm --filter @deemix-worker/worker exec vitest run test/deemix.test.ts test/provider-config.test.ts test/provider.test.ts
+pnpm --filter @deemix-worker/worker exec vitest run test/deemix.test.ts test/provider-config.test.ts test/provider.test.ts test/trial-
 ```
 
-Expect passing tests using synthetic inputs. Full CI also includes two
-public metadata tests. To check refusal after building, use this disposable
+Expect passing tests using synthetic inputs. Full CI uses offline metadata fixtures. To check refusal after building, use this disposable
 Bash example with no real secrets. Expect a generic startup error and
 exit status 1. The worker must leave the data directory absent.
 
@@ -174,26 +230,19 @@ exit status 1. The worker must leave the data directory absent.
 
 ## Activation checks
 
-All items below block the first Phase 11 connection. A separately reviewed
-change must include the evidence and supply the provider program. Offline
-success cannot establish live compatibility.
+Phase 11A leaves provider work disabled. Local TLS fixtures, synthetic
+process and engine tests and the [Docker rehearsal](DOCKER.md#offline-provider-rehearsal)
+cover the controls above. A passing rehearsal establishes no live compatibility.
 
-- Record account and content authorization, isolation from production,
-  non-root UID, read-only secret mount, atomic rotation and revocation drill.
-  Demonstrate that the volume enforces a disk quota under exhaustion.
-- Exercise hard limits on compressed and decoded response bytes, playlist
-  size, retries and total duration with oversized and stalled fixtures.
-  Verify cancellation, shutdown and expiry leave no child processes, open
-  streams, background retries or late writes. Check abrupt parent failure.
-- Enforce outbound policy at DNS resolution and connection time. Test
-  IPv4 and IPv6 private, loopback, link-local and metadata targets, DNS
-  rebinding, redirects, artwork and provider-selected media URLs. Verify
-  allowed hosts, TLS chains and hostnames including any approved proxy.
-- Review proxy logs, diagnostics, crash dumps, telemetry, image layers,
-  storage, backups and generated files including tags and original media
-  bytes. Scan for synthetic credentials and signed URLs on success and failure.
-- Recheck the frozen production graph and document remediation or an
-  accepted risk decision for the Zod and semver advisories above and any
-  new findings. Record the tested versions and approvals.
+Before Phase 11B, independently review and merge 11A, obtain explicit live
+approval and review a separate change supplying the provider program. Record
+account and content authorization, reviewed exact CDN hosts and egress rules,
+durable quota and recovery evidence, updated audit results and a private
+log, backup, crash-report and telemetry review. Establish the upstream
+revocation procedure. A disposable tmpfs cannot prove durable storage.
 
-Phase 12 still covers general service limits and deployment hardening.
+Only after these gates, run the authorized small-playlist checks for login,
+rotation, expiry, format, progress, cancellation, transfer integrity, resume,
+acknowledgement, failures, cleanup, recovery and privacy. Revoke the session,
+remove credentials and restore disabled operation. Phase 12 covers general
+capacity, rate limits, monitoring and production deployment hardening.

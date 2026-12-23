@@ -1,5 +1,6 @@
+import type { ProviderTransport } from "./transport.js";
 import got from "got";
-import { providerHooks } from "./transport.js";
+import { providerHooks, validateTrackPage } from "./transport.js";
 import { CookieJar } from "tough-cookie";
 import {
 	APIError,
@@ -22,18 +23,22 @@ export class API {
 	cookieJar: CookieJar;
 	access_token: string | null;
 
-	constructor(cookieJar: CookieJar, headers: { "User-Agent": string }) {
+	constructor(cookieJar: CookieJar, headers: { "User-Agent": string }, private readonly transport?: ProviderTransport) {
 		this.httpHeaders = headers;
 		this.cookieJar = cookieJar;
 		this.access_token = null;
 	}
 
-	async call(endpoint: string, args: APIArgs = {}): Promise<unknown> {
+	async call(endpoint: string, args: APIArgs = {}, repeated = false): Promise<unknown> {
 		if (this.access_token) args = { ...args, access_token: this.access_token };
 
 		let response;
 		try {
-			response = await got
+			if (this.transport) {
+				const url = new URL("https://api.deezer.com/" + endpoint);
+				for (const [key, value] of Object.entries(args)) url.searchParams.set(key, String(value));
+				response = await this.transport.json("api", url);
+			} else response = await got
 				.get("https://api.deezer.com/" + endpoint, {
 					searchParams: args,
 					cookieJar: this.cookieJar,
@@ -42,6 +47,7 @@ export class API {
 				})
 				.json();
 		} catch (e) {
+			if (this.transport) throw new APIError("Deezer API request failed");
 			if (
 				[
 					"ECONNABORTED",
@@ -52,17 +58,22 @@ export class API {
 				].includes(e.code)
 			) {
 				await new Promise((resolve) => setTimeout(resolve, 2000)); // sleep(2000ms)
-				return this.call(endpoint, args);
+				return this.call(endpoint, args, true);
 			}
 			throw new APIError("Deezer API request failed");
 		}
 
+		this.transport?.observe(response);
 		if (response?.error) {
+			// Only data absence and the two bounded transient codes are
+			// non-terminal for restricted sessions, including optional lookups.
+			if (![4, 700, 800].includes(response.error.code)) this.transport?.deny();
 			switch (response.error.code) {
 				case 4:
 				case 700:
+					this.transport?.retry(repeated);
 					await new Promise((resolve) => setTimeout(resolve, 5000));
-					return this.call(endpoint, args);
+					return this.call(endpoint, args, true);
 				case 100:
 					throw new ItemsLimitExceededException("Item limit exceeded");
 				case 200:
@@ -122,10 +133,18 @@ export class API {
 		return this.call(`album/${album_id}/fans`, { index, limit });
 	}
 
+	private async trackPage(endpoint: string, index: number, limit: number) {
+		if (!this.transport) return this.call(endpoint, { index, limit });
+		if (index !== 0) this.transport.deny();
+		const page = await this.call(endpoint, { index, limit: this.transport.trackLimit + 1 });
+		validateTrackPage(this.transport, page, "id");
+		return page;
+	}
+
 	get_album_tracks(album_id: number, options: APIOptions = {}) {
 		const index = options.index || 0;
 		const limit = options.limit || -1;
-		return this.call(`album/${album_id}/tracks`, { index, limit });
+		return this.trackPage(`album/${album_id}/tracks`, index, limit);
 	}
 
 	// -----===== Artists =====-----
@@ -137,7 +156,7 @@ export class API {
 	get_artist_top(artist_id, options: APIOptions = {}) {
 		const index = options.index || 0;
 		const limit = options.limit || 10;
-		return this.call(`artist/${artist_id}/top`, { index, limit });
+		return this.trackPage(`artist/${artist_id}/top`, index, limit);
 	}
 
 	get_artist_albums(artist_id, options: APIOptions = {}) {
@@ -281,7 +300,7 @@ export class API {
 	// -----===== Playlists =====-----
 
 	get_playlist(playlist_id) {
-		return this.call(`playlist/${playlist_id}`);
+		return this.call(`playlist/${playlist_id}`, this.transport ? { limit: this.transport.trackLimit + 1 } : {});
 	}
 
 	get_playlist_comments(album_id, options: APIOptions = {}) {
@@ -299,7 +318,7 @@ export class API {
 	get_playlist_tracks(album_id, options: APIOptions = {}) {
 		const index = options.index || 0;
 		const limit = options.limit || -1;
-		return this.call(`playlist/${album_id}/tracks`, { index, limit });
+		return this.trackPage(`playlist/${album_id}/tracks`, index, limit);
 	}
 
 	get_playlist_radio(album_id, options: APIOptions = {}) {

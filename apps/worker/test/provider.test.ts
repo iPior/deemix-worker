@@ -1,5 +1,6 @@
+import { audio } from "./audio.js";
 import { fork } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +12,7 @@ import { readConfig } from "../src/config.js";
 
 const program = { entry: new URL("./offline-provider.ts", import.meta.url), execArgv: ["--import", "tsx"] };
 
-function fixture() {
+function fixture(child = program) {
 	const root = mkdtempSync(join(tmpdir(), "provider-"));
 	const data = join(root, "data");
 	const file = join(root, "credential");
@@ -31,7 +32,7 @@ function fixture() {
 	}
 	rotate("first");
 	function start(mock = false) {
-		const config = readConfig(mock ? { ...env, WORKER_MOCK_JOBS: "true" } : { ...env, WORKER_DEEMIX_JOBS: "true" }, program);
+		const config = readConfig(mock ? { ...env, WORKER_MOCK_JOBS: "true" } : { ...env, WORKER_DEEMIX_JOBS: "true" }, child);
 		const app = buildApp({ ...config, logStream: { write: line => surface.push(line) } });
 		apps.add(app);
 		const headers = { authorization: "Bearer " + token };
@@ -60,7 +61,7 @@ function fixture() {
 			surface.push(item.name);
 			if (item.isFile()) surface.push(readFileSync(path, "latin1"));
 		}
-		for (const secret of [token, marker, root, "signed.invalid", "private-error", "license_token", "cookieJar"]) {
+		for (const secret of [token, marker, root, "signed.invalid", "private-error", "private-fixture-", "license_token", "cookieJar"]) {
 			expect(surface.some(value => value.includes(secret))).toBe(false);
 		}
 	}
@@ -87,7 +88,7 @@ test("authenticates only on dequeue, rotates, transfers positional files and kee
 		expect(manifest.files).toHaveLength(1);
 		expect(manifest.files[0].relativePath).toBe(format === 9 ? "track-01.flac" : "track-01.mp3");
 		const url = path + "/files/" + manifest.files[0].fileId;
-		expect((await request(url)).body).toBe("fixture-" + format);
+		expect((await request(url)).rawPayload).toEqual(audio(format));
 		checkPrivacy();
 		expect((await request(url + "/ack", "POST")).json().status).toBe("acknowledged");
 	}
@@ -168,7 +169,7 @@ test.each(["login", "job"])("enforces the exact %s deadline and kills stalled wo
 	const marker = join(data, phase);
 	await vi.waitFor(() => expect(existsSync(marker)).toBe(true), { timeout: 10_000 });
 	const pid = Number(readFileSync(marker));
-	const limit = phase === "login" ? 30_000 : 3_600_000;
+	const limit = phase === "login" ? 30_000 : 900_000;
 	vi.advanceTimersByTime(limit - 1 - performance.now());
 	expect(done).not.toHaveBeenCalled();
 	expect(process.kill(pid, 0)).toBe(true);
@@ -198,6 +199,7 @@ test("active cancellation reaps a stalled engine before the next FIFO job can ru
 
 test.each([
 	["lyrics", "anonymous"], ["album", "anonymous"], ["engine", "anonymous"], ["state", "anonymous"],
+	["lyrics", "changed"], ["album", "badtoken"],
 	["lyrics", "authenticated"], ["album", "authenticated"],
 ])("stops all tracks on explicit session loss during %s (%s)", async (target, mode) => {
 	const directory = mkdtempSync(join(tmpdir(), "logout-"));
@@ -221,7 +223,7 @@ test.each([
 			expect(calls.filter(method => method === "deezer.pageTrack")).toHaveLength(2);
 			expect(calls).toContain(target === "lyrics" ? "song.getLyrics" : "album.getData");
 		}
-		if (mode === "anonymous") {
+		if (mode !== "authenticated") {
 			expect(calls).toContain("logout");
 			expect(calls.slice(calls.indexOf("logout") + 1)).toEqual([]);
 			expect(messages).toEqual(["authenticated"]);
@@ -238,3 +240,41 @@ test.each([
 		rmSync(directory, { recursive: true, force: true });
 	}
 }, 15_000);
+
+test.each([
+	"clean", "lossless", "tag", "comments", "signed", "secret",
+	"license", "track", "gateway", "newlicense", "newgateway",
+	"account", "denied", "optional", "short", "next", "count", "row", "mismatch",
+])(
+	"runs the engine and inspects %s source bytes before publication", async mode => {
+		const { start, rotate, checkPrivacy, data, env } = fixture({
+			...program, entry: new URL("./engine-provider.ts", import.meta.url),
+		});
+		rotate(mode);
+		const worker = start();
+		const lossless = ["lossless", "comments"].includes(mode);
+		const path = await worker.submit(1, lossless ? "flac" : "320");
+		const { events, job } = await worker.settle(path);
+		const dir = join(data, "deemix-worker-provider", job.jobId);
+		if (mode === "clean" || mode === "lossless") {
+			expect(job.status).toBe("completed");
+			expect(readdirSync(dir)).toEqual([lossless ? "track-01.flac" : "track-01.mp3"]);
+			const bytes = audio(lossless ? 9 : 3);
+			const [file] = (await worker.request(path + "/files")).json().files;
+			expect(file.sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
+			await worker.app.close();
+			const restored = start();
+			expect((await restored.settle(path)).events).toEqual(events);
+			const url = path + "/files/" + file.fileId;
+			const range = await restored.app.inject({ url, headers: { authorization: "Bearer " + env.WORKER_TOKEN, range: "bytes=4-" } });
+			expect(range.statusCode).toBe(206);
+			expect(range.rawPayload).toEqual(bytes.subarray(4));
+			expect((await restored.request(url + "/ack", "POST")).statusCode).toBe(200);
+		} else {
+			expect(job.status).toBe("failed");
+			expect(events.some(event => event.type === "fileReady")).toBe(false);
+		}
+		await vi.waitFor(() => expect(existsSync(dir)).toBe(false));
+		checkPrivacy();
+	}, 15_000
+);

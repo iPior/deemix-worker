@@ -1,3 +1,4 @@
+import { audio } from "./audio.js";
 // Child-process fixture. Exercise the SDK cookie login and the real adapter,
 // substituting only provider I/O. The child gets no worker environment.
 import { writeFileSync } from "node:fs";
@@ -48,7 +49,7 @@ Downloader.prototype.download = async function ({ trackAPI }) {
 	if (trackAPI.id === 2) throw new Error("private-error https://signed.invalid/" + credential);
 	const name = this.settings.playlistTracknameTemplate!.replace("%position%", "01");
 	const path = join(this.settings.downloadLocation, name + (this.bitrate === 9 ? ".flac" : ".mp3"));
-	writeFileSync(path, "fixture-" + this.bitrate);
+	writeFileSync(path, audio(this.bitrate));
 	this.listener.send("updateQueue", { progress: 50 });
 	this.listener.send("updateQueue", { downloaded: true, downloadPath: path, session: this.dz, credential });
 	this.downloadObject.downloaded++;

@@ -66,7 +66,30 @@ async function smoke(output) {
 	assert.throws(() => execFileSync("docker", [...options, "config", "--quiet"], {
 		env: { ...env, WORKER_TOKEN: "" }, stdio: "pipe",
 	}), /WORKER_TOKEN/);
+	// Default Compose must ignore provider settings from the host.
+	env.WORKER_DEEMIX_JOBS = "true";
+	env.WORKER_DEEZER_ARL_FILE = "/tmp/synthetic";
 	const health = start();
+	const guard = readFileSync("docker/trial/guard.mjs").toString("base64");
+	docker("exec", health, "node", "--input-type=module", "-e", `
+		import { spawnSync } from "node:child_process";
+		import { existsSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+		import assert from "node:assert/strict";
+		assert(!process.env.WORKER_DEEMIX_JOBS && !process.env.WORKER_DEEZER_ARL_FILE);
+		const dir = mkdtempSync("/tmp/refusal-");
+		try {
+			writeFileSync(dir + "/credential", crypto.randomUUID(), { mode: 0o400 });
+			const env = { ...process.env, WORKER_PORT: "6596", WORKER_DEEMIX_JOBS: "true",
+				WORKER_DEEZER_ARL_FILE: dir + "/credential", WORKER_DATA_DIR: dir + "/data" };
+			const result = spawnSync(process.execPath, ["--import", "data:text/javascript;base64,${guard}", "docker/worker.mjs"],
+				{ env, timeout: 5000, encoding: "utf8" });
+			assert.equal(result.status, 1);
+			assert.match(result.stderr, /Worker startup failed/);
+			assert(!existsSync(dir + "/data"));
+		} finally {
+			rmSync(dir, { recursive: true });
+		}
+	`);
 	await request("/health", 401, { authorization: "" });
 	await request("/health", 401, { authorization: "Bearer incorrect" });
 	assert.deepEqual(await (await request("/health", 200)).json(), { status: "ok" });

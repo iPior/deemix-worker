@@ -6,6 +6,7 @@ import {
 	type GWTrack,
 	type APIArtist,
 	utils,
+	validateTrackPage,
 } from "deezer-sdk";
 import {
 	InvalidID,
@@ -32,11 +33,13 @@ export async function generatePlaylistItem(
 		// Get essential playlist info
 		try {
 			playlistAPI = await dz.api.get_playlist(id);
-		} catch {
+		} catch (error) {
+			if (dz.transport) throw error;
 			playlistAPI = null;
 		}
 		// Fallback to gw api if the playlist is private
 		if (!playlistAPI) {
+			dz.transport?.deny();
 			try {
 				const userPlaylist = await dz.gw.get_playlist_page(id);
 				playlistAPI = map_user_playlist(userPlaylist.DATA);
@@ -53,8 +56,16 @@ export async function generatePlaylistItem(
 		}
 	}
 
+	let expected: number | number[] | undefined;
+	if (dz.transport) {
+		const { nb_tracks: count, tracks } = playlistAPI;
+		if (!Number.isSafeInteger(count) || count < 0 || count > dz.transport.trackLimit) dz.transport.deny();
+		expected = tracks === undefined ? count : validateTrackPage(dz.transport, tracks, "id", count);
+	}
 	if (!playlistTracksAPI) {
-		playlistTracksAPI = await dz.gw.get_playlist_tracks(id);
+		playlistTracksAPI = await dz.gw.get_playlist_tracks(id, expected);
+	} else if (dz.transport) {
+		validateTrackPage(dz.transport, { data: playlistTracksAPI }, "SNG_ID", expected);
 	}
 	playlistAPI.various_artist = await dz.api.get_artist(5080); // Useful for save as compilation
 

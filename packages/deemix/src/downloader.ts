@@ -129,7 +129,7 @@ export class Downloader {
 
 				await q.drain();
 			}
-			await this.afterDownloadCollection(tracks);
+			if (!this.dz?.transport) await this.afterDownloadCollection(tracks);
 		}
 
 		if (this.downloadObject.isCanceled) {
@@ -239,6 +239,8 @@ export class Downloader {
 			generatePath(track, this.downloadObject.type, this.settings);
 
 		// Make sure the filepath exsists
+		if (this.dz.transport && (filepath !== this.settings.downloadLocation || !/^track-0[1-5]$/.test(filename)
+			|| this.settings.tags.cover || this.settings.saveArtwork || this.settings.syncedLyrics)) this.dz.transport.deny();
 		mkdirSync(filepath, { recursive: true });
 		const extension = extensions[track.bitrate];
 		let writepath = `${filepath}/${filename}${extension}`;
@@ -448,9 +450,9 @@ export class Downloader {
 		// Download the track
 		track.downloadURL = track.urls[formatsName[track.bitrate]];
 		if (!track.downloadURL) throw new DownloadFailed("notAvailable", track);
-		await streamTrack(writepath, track, this.downloadObject, this.listener);
+		await streamTrack(writepath, track, this.downloadObject, this.listener, this.dz.transport);
 
-		if (!track.local) {
+		if (!track.local && !this.dz?.transport) {
 			tagTrack(extension, writepath, track, this.settings.tags);
 		}
 
@@ -489,7 +491,7 @@ export class Downloader {
 			result = await this.download(extraData, track);
 		} catch (e) {
 			if (e instanceof DownloadFailed) {
-				if (e.track) {
+				if (e.track && !this.dz?.transport) {
 					const track = e.track;
 					if (track.fallbackID !== 0) {
 						this.warn(itemData, e.errid, "fallback");

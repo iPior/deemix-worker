@@ -1,5 +1,5 @@
 import { notify } from "./diagnostics.js";
-import { providerHooks } from "deezer-sdk";
+import { providerHooks, type ProviderTransport } from "deezer-sdk";
 import { safeFailure } from "./provider.js";
 import got, { HTTPError, ReadError, TimeoutError } from "got";
 import fs from "fs";
@@ -44,9 +44,9 @@ export function reverseStreamURL(url) {
 	return reverseStreamPath(urlPart);
 }
 
-export async function streamTrack(writepath, track, downloadObject, listener) {
+export async function streamTrack(writepath, track, downloadObject, listener, transport?: ProviderTransport) {
 	if (downloadObject && downloadObject.isCanceled) throw new DownloadCanceled();
-	const hooks = providerHooks(track.downloadURL);
+
 	const headers = { "User-Agent": USER_AGENT_HEADER };
 	let chunkLength = 0;
 	let complete = 0;
@@ -54,7 +54,7 @@ export async function streamTrack(writepath, track, downloadObject, listener) {
 		track.downloadURL.includes("/mobile/") ||
 		track.downloadURL.includes("/media/");
 	let blowfishKey;
-	const outputStream = fs.createWriteStream(writepath);
+
 	let timeout = null;
 
 	const itemData = {
@@ -129,6 +129,13 @@ export async function streamTrack(writepath, track, downloadObject, listener) {
 		}
 	}
 
+	if (transport) {
+		await transport.write(writepath, depadder(decrypter(transport.stream(track.downloadURL))));
+		downloadObject.completeTrackProgress(listener);
+		return;
+	}
+	const hooks = providerHooks(track.downloadURL);
+	const outputStream = fs.createWriteStream(writepath);
 	const request = got
 		.stream(track.downloadURL, {
 			headers,

@@ -1,5 +1,6 @@
+import type { ProviderTransport } from "./transport.js";
 import got from "got";
-import { providerHooks } from "./transport.js";
+import { providerHooks, validateTrackPage } from "./transport.js";
 import {
 	map_artist_album,
 	map_user_track,
@@ -81,18 +82,20 @@ export class GW {
 	httpHeaders: any;
 	cookieJar: any;
 	api_token: any;
+	private accountId?: number;
 
 	constructor(
 		cookieJar, headers,
 		private readonly onLoggedOut?: () => void,
 		private readonly sessionExpired?: () => boolean,
+		private readonly transport?: ProviderTransport,
 	) {
 		this.httpHeaders = headers;
 		this.cookieJar = cookieJar;
 		this.api_token = null;
 	}
 
-	async api_call(method: string, args?: any, params?: any): Promise<any> {
+	async api_call(method: string, args?: any, params?: any, repeated = false): Promise<any> {
 		if (args === undefined) args = {};
 		if (params === undefined) params = {};
 		if (!this.api_token && method !== "deezer.getUserData")
@@ -109,7 +112,11 @@ export class GW {
 		};
 		let result_json;
 		try {
-			result_json = await got
+			if (this.transport) {
+				const url = new URL("https://www.deezer.com/ajax/gw-light.php");
+				url.search = new URLSearchParams(p).toString();
+				result_json = await this.transport.json("gateway", url, args, await this.cookieJar.getCookieString(url.href));
+			} else result_json = await got
 				.post("https://www.deezer.com/ajax/gw-light.php", {
 					searchParams: p,
 					json: args,
@@ -119,6 +126,7 @@ export class GW {
 				})
 				.json();
 		} catch (e) {
+			if (this.transport) throw new GWAPIError();
 			if (
 				[
 					"ECONNABORTED",
@@ -133,6 +141,8 @@ export class GW {
 			}
 			throw new GWAPIError();
 		}
+		this.transport?.observe(result_json);
+		if (this.transport && (!result_json?.error || typeof result_json.error !== "object")) this.transport.deny();
 		if (result_json.error.length || Object.keys(result_json.error).length) {
 			if (
 				JSON.stringify(result_json.error) ===
@@ -140,9 +150,13 @@ export class GW {
 				JSON.stringify(result_json.error) ===
 					'{"VALID_TOKEN_REQUIRED":"Invalid CSRF token"}'
 			) {
+				if (method === "deezer.getUserData") this.transport?.deny();
+				this.transport?.retry(repeated);
 				this.api_token = await this._get_token();
-				return this.api_call(method, args, params);
+				return this.api_call(method, args, params, true);
 			}
+			// Unknown errors can include account and content denials.
+			this.transport?.deny();
 			if (result_json.payload && result_json.payload.FALLBACK) {
 				Object.keys(result_json.payload.FALLBACK).forEach((key) => {
 					args[key] = result_json.payload.FALLBACK[key];
@@ -152,6 +166,17 @@ export class GW {
 			throw new GWAPIError();
 		}
 		if (method === "deezer.getUserData") {
+			if (this.transport) {
+				const id = result_json.results?.USER?.USER_ID;
+				const token = result_json.results?.checkForm;
+				if (!Number.isSafeInteger(id) || id <= 0 || (this.accountId !== undefined && id !== this.accountId) ||
+					typeof token !== "string" || !/^[!-~]{1,4096}$/.test(token) || token === "null") {
+					this.api_token = null;
+					this.onLoggedOut?.();
+					this.transport.deny();
+				}
+				this.accountId = id;
+			}
 			if (result_json.results.USER?.USER_ID === 0) this.onLoggedOut?.();
 			if (!this.api_token && !this.sessionExpired?.()) this.api_token = result_json.results.checkForm;
 		}
@@ -231,8 +256,9 @@ export class GW {
 		const tracks_array: any[] = [];
 		const body = await this.api_call("song.getListByAlbum", {
 			ALB_ID: alb_id,
-			nb: -1,
+			nb: this.transport ? this.transport.trackLimit + 1 : -1,
 		});
+		if (this.transport) validateTrackPage(this.transport, body, "SNG_ID");
 		body.data.forEach((track) => {
 			const _track = track;
 			_track.POSITION = body.data.indexOf(track);
@@ -255,12 +281,13 @@ export class GW {
 	}
 
 	async get_artist_top_tracks(art_id, options: APIOptions = {}) {
-		const limit = options.limit || 100;
+		const limit = this.transport ? this.transport.trackLimit + 1 : options.limit || 100;
 		const tracks_array: any[] = [];
 		const body = await this.api_call("artist.getTopTrack", {
 			ART_ID: art_id,
 			nb: limit,
 		});
+		if (this.transport) validateTrackPage(this.transport, body, "SNG_ID");
 		body.data.forEach((track) => {
 			track.POSITION = body.data.indexOf(track);
 			tracks_array.push(track);
@@ -287,18 +314,20 @@ export class GW {
 	get_playlist_page(playlist_id) {
 		return this.api_call("deezer.pagePlaylist", {
 			PLAYLIST_ID: playlist_id,
+			...(this.transport && { nb: this.transport.trackLimit + 1 }),
 			lang: "en",
 			header: true,
 			tab: 0,
 		});
 	}
 
-	async get_playlist_tracks(playlist_id) {
+	async get_playlist_tracks(playlist_id, expected?: number | readonly number[]) {
 		const tracks_array: any[] = [];
 		const body = await this.api_call("playlist.getSongs", {
 			PLAYLIST_ID: playlist_id,
-			nb: -1,
+			nb: this.transport ? this.transport.trackLimit + 1 : -1,
 		});
+		if (this.transport) validateTrackPage(this.transport, body, "SNG_ID", expected);
 		body.data.forEach((track) => {
 			track.POSITION = body.data.indexOf(track);
 			tracks_array.push(track);
@@ -508,8 +537,9 @@ export class GW {
 		if (parseInt(sng_id) > 0) {
 			try {
 				body = await this.get_track_page(sng_id);
-			} catch {
-				/* nothing */
+				if (!body) this.transport?.deny();
+			} catch (error) {
+				if (this.transport) throw error;
 			}
 		}
 

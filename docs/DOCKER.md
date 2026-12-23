@@ -186,6 +186,47 @@ previous hardened image and the original mock or health-only project.
 Recheck authenticated health and job route behavior before returning it to use.
 Never copy, rename or merge the two stores.
 
+## Offline provider rehearsal
+
+Use a disposable Linux host with local Docker, Node 24, UID 1000 and
+at least 1 GiB spare memory for the tmpfs trial. Tested with Node 24.22.0,
+pnpm 11.23.0, Docker Engine 26.1.5 and Compose 2.26.1. Use an unprivileged
+account and a private temporary directory outside the repository. From the
+repository root with no worker or account settings, run
+
+```bash
+node docker/rehearse.mjs
+```
+
+The command builds the release image, then starts a unique project with
+no external network or published ports. Build downloads require registry
+access. The test harness is mounted separately from the image. It generates
+a synthetic cookie and bearer, mounts a private directory read-only, replaces
+the file by rename and confirms each value inside the container. The root is
+read-only. Scratch space is limited to 16 MiB. Core dumps, debug tracing and
+telemetry are disabled. The test inspects the image archive and installed
+production dependencies, checks startup refusal and scans the backup.
+
+Expect two passing quota and credential checks, a stopped trial and verified
+authenticated mock rollback. The drill fills an 8 MiB equivalent filesystem
+to exhaustion. A 1 GiB tmpfs holds data across worker process restarts while
+the container remains running. A 450 MiB orphan forces admission refusal,
+then removal restores service. SQLite integrity is checked after each run.
+The script takes a private archive of the closed store before starting an
+emergency job, forcibly stops the active container, verifies shutdown,
+removes the synthetic credential mount and starts a separate mock store.
+It deletes the disposable archive, volumes and generated image at exit.
+The tmpfs contents disappear on final unmount. Never use this storage for a
+durable trial or mount real credentials in the rehearsal.
+
+If interrupted, identify the unique `offline-` project in `docker compose ls`.
+Stop its containers immediately, verify no surviving processes or open
+connections and keep any remaining private data isolated. Inspect the
+project labels before removing only its containers, volumes and temporary
+directory. For any suspected real exposure, preserve evidence privately,
+revoke upstream sessions, rotate the bearer and follow the rollback steps
+above. Confirm the old provider flags and mount are absent before restart.
+
 ## Network access
 
 Docker publishes plain HTTP on host `127.0.0.1` by default. Keep the bridge

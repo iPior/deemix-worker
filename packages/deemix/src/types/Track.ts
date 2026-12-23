@@ -185,7 +185,9 @@ class Track {
 			if (!albumAPI) {
 				try {
 					albumAPI = await dz.api.get_album(this.album.id);
-				} catch {
+					if (!albumAPI && dz.transport) throw new AlbumDoesntExists();
+				} catch (error) {
+					if (dz.transport) throw error;
 					albumAPI = null;
 				}
 			}
