@@ -6,6 +6,7 @@ import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "node:tls";
+import { gzipSync } from "node:zlib";
 import { Deezer } from "deezer-sdk";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { MiB, publicAddress, TrialTransport } from "../src/trial-transport.js";
@@ -240,4 +241,61 @@ test.each([
 		await expect(result).rejects.toThrow();
 		expect(calls).toEqual(["deezer.getUserData", "track", "deezer.getUserData"]);
 	}
+});
+
+test.each([
+	"gzip", "GZip, Chunked", "deflate, chunked", "unknown", "chunked, chunked",
+	"chunked; x=y", "identity", "chunked, gzip", "", "chunked,", ["gzip", "chunked"], ["chunked", "chunked"],
+].map(encoding => ({ encoding })))("rejects ambiguous or unsupported transfer coding %# before forwarding any media", async ({ encoding }) => {
+	respond = res => res.setHeader("Transfer-Encoding", encoding).end("{}");
+	let bytes = 0;
+	async function read() {
+		for await (const part of new Fixture().stream("https://fixture.invalid/song")) bytes += part.length;
+	}
+	await expect(read()).rejects.toThrow("Denied");
+	expect(bytes).toBe(0);
+	expect(received).toHaveLength(1);
+});
+
+test.each([200, 302, 503])("rejects transfer coding on status %i before reading the payload or redirecting", async status => {
+	respond = res => {
+		if (received.length > 1) return res.end("{}");
+		res.writeHead(status, { "transfer-encoding": "gzip, chunked", location: "/next" })
+			.end(status === 200 ? "{}" : gzipSync("{}"));
+	};
+	const client = new Fixture();
+	await expect(client.json("api", api)).rejects.toThrow("Denied");
+	expect(client["remaining"]).toBe(512 * MiB);
+	expect(received).toHaveLength(1);
+});
+
+test.each(["chunked", "ChUnKeD", undefined])("accepts a single plain transfer coding or EOF %#", async encoding => {
+	respond = res => {
+		res.useChunkedEncodingByDefault = false;
+		if (encoding) res.setHeader("Transfer-Encoding", encoding);
+		res.write("{");
+		res.end("}");
+	};
+	await expect(new Fixture().json("api", api)).resolves.toEqual({});
+});
+
+test("rejects gzip transfer coding without passing compressed bytes to the writer", async () => {
+	respond = res => res.writeHead(200, { "transfer-encoding": "gzip, chunked" }).end(gzipSync("{}"));
+	const stream = new Fixture().stream("https://fixture.invalid/song");
+	await expect(stream.next()).rejects.toThrow("Denied");
+});
+
+test.each([
+	"Transfer-Encoding: \tchunked",
+	"Transfer-Encoding: gzip ,\tchunked",
+	"Transfer-Encoding:\r\nTransfer-Encoding: chunked",
+	"Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked",
+	"Transfer-Encoding: chunked\r\nContent-Length: 2",
+	"x: y\r\n".repeat(2001) + "Transfer-Encoding: gzip, chunked",
+	"x: y\r\n".repeat(2001) + "Content-Encoding: gzip\r\nTransfer-Encoding: chunked",
+].map((headers, i) => ({ headers, allowed: i === 0 })))("checks raw coding headers before parsing JSON %#", async ({ headers, allowed }) => {
+	respond = res => res.socket!.end("HTTP/1.1 200 OK\r\n" + headers + "\r\nConnection: close\r\n\r\n2\r\n{}\r\n0\r\n\r\n");
+	const result = new Fixture().json("api", api);
+	if (allowed) await expect(result).resolves.toEqual({});
+	else await expect(result).rejects.toThrow("Denied");
 });

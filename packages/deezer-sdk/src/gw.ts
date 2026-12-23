@@ -1,6 +1,6 @@
 import type { ProviderTransport } from "./transport.js";
 import got from "got";
-import { providerHooks } from "./transport.js";
+import { providerHooks, validateTrackPage } from "./transport.js";
 import {
 	map_artist_album,
 	map_user_track,
@@ -252,21 +252,13 @@ export class GW {
 		});
 	}
 
-	private validateTracks(body: { data?: GWTrack[]; total?: number; next?: unknown }) {
-		if (!this.transport) return;
-		if (!Array.isArray(body?.data) || body.data.length > this.transport.trackLimit ||
-			(body.total !== undefined && body.total !== body.data.length) || body.next ||
-			body.data.some(track => !Number.isSafeInteger(track?.SNG_ID) &&
-				!(typeof track?.SNG_ID === "string" && /^-?\d+$/.test(track.SNG_ID)))) this.transport.deny();
-	}
-
 	async get_album_tracks(alb_id) {
 		const tracks_array: any[] = [];
 		const body = await this.api_call("song.getListByAlbum", {
 			ALB_ID: alb_id,
 			nb: this.transport ? this.transport.trackLimit + 1 : -1,
 		});
-		this.validateTracks(body);
+		if (this.transport) validateTrackPage(this.transport, body, "SNG_ID");
 		body.data.forEach((track) => {
 			const _track = track;
 			_track.POSITION = body.data.indexOf(track);
@@ -289,13 +281,13 @@ export class GW {
 	}
 
 	async get_artist_top_tracks(art_id, options: APIOptions = {}) {
-		const limit = options.limit || 100;
+		const limit = this.transport ? this.transport.trackLimit + 1 : options.limit || 100;
 		const tracks_array: any[] = [];
 		const body = await this.api_call("artist.getTopTrack", {
 			ART_ID: art_id,
 			nb: limit,
 		});
-		this.validateTracks(body);
+		if (this.transport) validateTrackPage(this.transport, body, "SNG_ID");
 		body.data.forEach((track) => {
 			track.POSITION = body.data.indexOf(track);
 			tracks_array.push(track);
@@ -329,13 +321,13 @@ export class GW {
 		});
 	}
 
-	async get_playlist_tracks(playlist_id) {
+	async get_playlist_tracks(playlist_id, expected?: number | readonly number[]) {
 		const tracks_array: any[] = [];
 		const body = await this.api_call("playlist.getSongs", {
 			PLAYLIST_ID: playlist_id,
 			nb: this.transport ? this.transport.trackLimit + 1 : -1,
 		});
-		this.validateTracks(body);
+		if (this.transport) validateTrackPage(this.transport, body, "SNG_ID", expected);
 		body.data.forEach((track) => {
 			track.POSITION = body.data.indexOf(track);
 			tracks_array.push(track);

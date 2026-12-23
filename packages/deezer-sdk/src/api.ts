@@ -1,6 +1,6 @@
 import type { ProviderTransport } from "./transport.js";
 import got from "got";
-import { providerHooks } from "./transport.js";
+import { providerHooks, validateTrackPage } from "./transport.js";
 import { CookieJar } from "tough-cookie";
 import {
 	APIError,
@@ -133,10 +133,18 @@ export class API {
 		return this.call(`album/${album_id}/fans`, { index, limit });
 	}
 
+	private async trackPage(endpoint: string, index: number, limit: number) {
+		if (!this.transport) return this.call(endpoint, { index, limit });
+		if (index !== 0) this.transport.deny();
+		const page = await this.call(endpoint, { index, limit: this.transport.trackLimit + 1 });
+		validateTrackPage(this.transport, page, "id");
+		return page;
+	}
+
 	get_album_tracks(album_id: number, options: APIOptions = {}) {
 		const index = options.index || 0;
 		const limit = options.limit || -1;
-		return this.call(`album/${album_id}/tracks`, { index, limit });
+		return this.trackPage(`album/${album_id}/tracks`, index, limit);
 	}
 
 	// -----===== Artists =====-----
@@ -148,7 +156,7 @@ export class API {
 	get_artist_top(artist_id, options: APIOptions = {}) {
 		const index = options.index || 0;
 		const limit = options.limit || 10;
-		return this.call(`artist/${artist_id}/top`, { index, limit });
+		return this.trackPage(`artist/${artist_id}/top`, index, limit);
 	}
 
 	get_artist_albums(artist_id, options: APIOptions = {}) {
@@ -310,7 +318,7 @@ export class API {
 	get_playlist_tracks(album_id, options: APIOptions = {}) {
 		const index = options.index || 0;
 		const limit = options.limit || -1;
-		return this.call(`playlist/${album_id}/tracks`, { index, limit });
+		return this.trackPage(`playlist/${album_id}/tracks`, index, limit);
 	}
 
 	get_playlist_radio(album_id, options: APIOptions = {}) {

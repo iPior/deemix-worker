@@ -154,11 +154,17 @@ The exact CDN list is empty. Media streams therefore fail closed outside
 synthetic fixtures. Streams have no credentials in headers. Artwork, alternate
 probes, short links, plugins, sidecars and alternate track searches are disabled.
 The child waits for the peer to close and verifies framing and declared lengths
-before accepting a response or following a redirect. It stops on account or
+before accepting a response or following a redirect. It inspects every
+response header within a 16 KiB limit. Transfer-Encoding must be absent or
+a single chunked coding. Repeated fields, coding chains and other transfer
+codings stop the job before body processing. It stops on account or
 permission errors, including during optional lookups. Gateway token refresh
 requires a usable token and the same positive numeric account ID as login.
 When present, embedded playlist tracks must match the declared size and
-gateway ordering, with no continuation.
+gateway ordering. Every restricted track page requires a complete list with
+no continuation. Track IDs must be nonzero safe integers or their canonical
+decimal strings, including negative local IDs. The gateway validates the
+whole page before assigning positions.
 
 | Scope | Maximum |
 | --- | --- |

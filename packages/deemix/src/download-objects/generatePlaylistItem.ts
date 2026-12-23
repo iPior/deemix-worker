@@ -6,6 +6,7 @@ import {
 	type GWTrack,
 	type APIArtist,
 	utils,
+	validateTrackPage,
 } from "deezer-sdk";
 import {
 	InvalidID,
@@ -55,20 +56,16 @@ export async function generatePlaylistItem(
 		}
 	}
 
+	let expected: number | number[] | undefined;
 	if (dz.transport) {
 		const { nb_tracks: count, tracks } = playlistAPI;
 		if (!Number.isSafeInteger(count) || count < 0 || count > dz.transport.trackLimit) dz.transport.deny();
-		if (tracks !== undefined && (!Array.isArray(tracks?.data) || tracks.data.length !== count ||
-			(tracks.total !== undefined && tracks.total !== count) || tracks.next != null || tracks.prev != null ||
-			tracks.data.some(row => !row || !["number", "string"].includes(typeof row.id) ||
-				!/^[-]?[1-9]\d*$/.test(String(row.id)) || !Number.isSafeInteger(Number(row.id))))) dz.transport.deny();
+		expected = tracks === undefined ? count : validateTrackPage(dz.transport, tracks, "id", count);
 	}
 	if (!playlistTracksAPI) {
-		playlistTracksAPI = await dz.gw.get_playlist_tracks(id);
-	}
-	if (dz.transport && (playlistTracksAPI.length !== playlistAPI.nb_tracks ||
-		playlistAPI.tracks?.data.some((row, index) => String(row.id) !== String(playlistTracksAPI[index].SNG_ID)))) {
-		dz.transport.deny();
+		playlistTracksAPI = await dz.gw.get_playlist_tracks(id, expected);
+	} else if (dz.transport) {
+		validateTrackPage(dz.transport, { data: playlistTracksAPI }, "SNG_ID", expected);
 	}
 	playlistAPI.various_artist = await dz.api.get_artist(5080); // Useful for save as compilation
 

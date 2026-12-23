@@ -149,6 +149,7 @@ export class TrialTransport implements ProviderTransport {
 				// second resolution, ambient proxy or connection reuse.
 				const req = request(url, {
 					createConnection: () => socket,
+					maxHeaderSize: 16 * 1024,
 					method: body === undefined ? "GET" : "POST",
 					headers: {
 						"accept-encoding": "identity", connection: "close",
@@ -162,6 +163,9 @@ export class TrialTransport implements ProviderTransport {
 					req.shouldKeepAlive = true;
 					resolve(Object.assign(message, { framed }));
 				});
+				// Keep the strict byte ceiling but never let Node omit late
+				// framing or encoding headers after its field-count cutoff.
+				req.maxHeadersCount = 0;
 				req.on("information", () => socket.destroy());
 				req.on("error", error => {
 					failed = true;
@@ -178,6 +182,10 @@ export class TrialTransport implements ProviderTransport {
 			for (let hops = 0; ; hops++) {
 				const response = await this.open(url, body, cookie);
 				const { location, "content-encoding": encoding, "content-length": length } = response.headers;
+				// Check individual fields before yielding any bytes, including
+				// duplicate lines that could be hidden by header coalescing.
+				const codings = response.headersDistinct?.["transfer-encoding"];
+				if (codings && (length !== undefined || codings.length !== 1 || codings[0]?.toLowerCase() !== "chunked")) this.deny();
 				if ((encoding !== undefined && encoding !== "identity") || Number(length) > Math.min(limit, this.remaining)) this.deny();
 				const status = response.statusCode!;
 				let size = 0;

@@ -37,3 +37,27 @@ export interface ProviderTransport {
 	stream(input: string): AsyncIterable<Buffer>;
 	write(path: string, chunks: AsyncIterable<Buffer>): Promise<void>;
 }
+
+// Compare public and gateway pages before assigning positions or mapping any
+// row. Negative IDs identify local tracks. Never coerce noncanonical strings.
+export function validateTrackPage(
+	transport: ProviderTransport, value: unknown, key: "id" | "SNG_ID",
+	expected?: number | readonly number[],
+): number[] {
+	const page = value as { data?: unknown; total?: unknown; next?: unknown; prev?: unknown; previous?: unknown };
+	const count = typeof expected === "number" ? expected : expected?.length;
+	if (!Array.isArray(page?.data) || page.data.length > transport.trackLimit ||
+		(count !== undefined && count !== page.data.length) ||
+		(page.total !== undefined && page.total !== page.data.length) ||
+		page.next != null || page.prev != null || page.previous != null) return transport.deny();
+
+	const ids: number[] = [];
+	for (const row of page.data) {
+		const raw = row?.[key];
+		const id = typeof raw === "string" ? Number(raw) : raw;
+		if (!Number.isSafeInteger(id) || id === 0 || (typeof raw === "string" && String(id) !== raw) ||
+			(Array.isArray(expected) && expected[ids.length] !== id)) return transport.deny();
+		ids.push(id);
+	}
+	return ids;
+}
