@@ -1,4 +1,6 @@
+import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -193,3 +195,46 @@ test("active cancellation reaps a stalled engine before the next FIFO job can ru
 	expect((await worker.settle(active)).events.at(-1)?.type).toBe("jobCancelled");
 	checkPrivacy();
 }, 20_000);
+
+test.each([
+	["lyrics", "anonymous"], ["album", "anonymous"], ["engine", "anonymous"], ["state", "anonymous"],
+	["lyrics", "authenticated"], ["album", "authenticated"],
+])("stops all tracks on explicit session loss during %s (%s)", async (target, mode) => {
+	const directory = mkdtempSync(join(tmpdir(), "logout-"));
+	// Observe the child independently. Parent-side termination could mask
+	// requests started after an optional lookup catches a logout error.
+	const child = fork(new URL("./session-loss.ts", import.meta.url), [target, mode], {
+		execArgv: program.execArgv, env: { DEEMIX_MUSIC_DIR: directory }, timeout: 10_000,
+	});
+	const messages: string[] = [];
+	child.on("message", ({ type }: { type: string }) => {
+		messages.push(type);
+		if (type === "authenticated") child.send("run");
+	});
+	try {
+		const closed = once(child, "close");
+		child.send({ job: { url: "https://deezer.com/playlist/1", bitrate: "320" }, directory, arl: "synthetic" });
+		const [code, signal] = await closed;
+		const calls = readFileSync(join(directory, "calls"), "utf8").trim().split("\n");
+		expect(signal).toBeNull();
+		if (target === "lyrics" || target === "album") {
+			expect(calls.filter(method => method === "deezer.pageTrack")).toHaveLength(2);
+			expect(calls).toContain(target === "lyrics" ? "song.getLyrics" : "album.getData");
+		}
+		if (mode === "anonymous") {
+			expect(calls).toContain("logout");
+			expect(calls.slice(calls.indexOf("logout") + 1)).toEqual([]);
+			expect(messages).toEqual(["authenticated"]);
+			expect(code).toBe(1);
+		} else {
+			expect(calls).toContain("renewed");
+			expect(calls.filter(method => method === "API")).toHaveLength(2);
+			expect(calls).toContain("media");
+			expect(messages.at(-1)).toBe("done");
+			expect(code).toBe(0);
+		}
+	} finally {
+		child.kill("SIGKILL");
+		rmSync(directory, { recursive: true, force: true });
+	}
+}, 15_000);

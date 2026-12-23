@@ -19,7 +19,10 @@ function authenticated(session: Deezer) {
 export function serveProvider(generate?: Parameters<typeof createDeemixRunner>[1]) {
 	process.once("disconnect", () => process.exit(1));
 	process.once("message", async ({ job, directory, arl }: ProviderRequest) => {
-		const fail = () => send({ type: "failed" });
+		// Optional lookups can swallow errors and other tracks may be in flight.
+		// Stop this one-job child synchronously. The parent treats closure
+		// without a result as a private failure and waits before advancing.
+		const fail = () => process.exit(1);
 		const session = new Deezer(fail);
 		try {
 			if (!await session.loginViaArl(arl) || !authenticated(session)) return send({ type: "failed" });
@@ -45,6 +48,7 @@ export function serveProvider(generate?: Parameters<typeof createDeemixRunner>[1
 				if (!authenticated(session)) return fail();
 				send({ type: "done", result });
 			} catch (error) {
+				if (!authenticated(session)) return fail();
 				send({ type: storageFull(error) ? "storage" : "failed" });
 			}
 		});
