@@ -29,6 +29,7 @@ export function providerHooks(destination: string, ...publicOrigins: string[]): 
  * optional lookups. The caller owns resource accounting and terminal denial. */
 export interface ProviderTransport {
 	readonly trackLimit: number;
+	observe(response: unknown): void;
 	deny(): never;
 	retry(repeated: boolean): void;
 	json(kind: "api" | "gateway" | "media", url: URL, body?: unknown, cookie?: string): Promise<unknown>;

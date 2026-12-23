@@ -227,8 +227,11 @@ export class Deezer {
 			return [];
 		}
 
+		this.transport?.observe(response);
+		if (this.transport && (response?.error || response?.errors?.length || !Array.isArray(response?.data))) this.transport.deny();
 		if (Array.isArray(response?.data)) {
 			response.data.forEach((data) => {
+				if (data?.error || data?.errors?.length) this.transport?.deny();
 				if (data.errors?.length) {
 					if (data.errors[0].code === 2002) {
 						result.push(new WrongGeolocation(this.currentUser?.country));

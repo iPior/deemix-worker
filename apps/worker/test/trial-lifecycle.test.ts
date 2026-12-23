@@ -5,6 +5,7 @@ import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import { trialWriter } from "../src/trial-storage.js";
 import { expect, test, vi } from "vitest";
 
 test.each(["login", "stream"])("abrupt parent death closes %s I/O and exits the job child", async phase => {
@@ -54,3 +55,25 @@ test.each(["login", "stream"])("abrupt parent death closes %s I/O and exits the 
 		rmSync(directory, { recursive: true, force: true });
 	}
 }, 15_000);
+
+test.each(["initial", "parallel", "late"])("rejects %s tokens in the private temporary file", async mode => {
+	const directory = mkdtempSync(join(tmpdir(), "private-"));
+	const path = join(directory, "track-01.mp3");
+	const token = "synthetic-track-canary";
+	const secrets = [directory];
+	const deny = (): never => { throw new Error("Denied"); };
+	const write = trialWriter(directory, async () => {}, deny, deny, secrets);
+	if (mode === "initial") secrets.push(token);
+	async function* data() {
+		yield Buffer.concat([Buffer.from([255, 251, 0, 0]), Buffer.from(token.slice(0, 10))]);
+		if (mode === "parallel") secrets.push(token);
+		yield Buffer.from(token.slice(10));
+		if (mode === "late") secrets.push(token);
+	}
+	try {
+		await expect(write(path, data())).rejects.toThrow("Denied");
+		if (mode !== "late") expect(readFileSync(path).includes(token)).toBe(false);
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});

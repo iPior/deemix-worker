@@ -61,7 +61,7 @@ function fixture(child = program) {
 			surface.push(item.name);
 			if (item.isFile()) surface.push(readFileSync(path, "latin1"));
 		}
-		for (const secret of [token, marker, root, "signed.invalid", "private-error", "license_token", "cookieJar"]) {
+		for (const secret of [token, marker, root, "signed.invalid", "private-error", "private-fixture-", "license_token", "cookieJar"]) {
 			expect(surface.some(value => value.includes(secret))).toBe(false);
 		}
 	}
@@ -199,6 +199,7 @@ test("active cancellation reaps a stalled engine before the next FIFO job can ru
 
 test.each([
 	["lyrics", "anonymous"], ["album", "anonymous"], ["engine", "anonymous"], ["state", "anonymous"],
+	["lyrics", "changed"], ["album", "badtoken"],
 	["lyrics", "authenticated"], ["album", "authenticated"],
 ])("stops all tracks on explicit session loss during %s (%s)", async (target, mode) => {
 	const directory = mkdtempSync(join(tmpdir(), "logout-"));
@@ -222,7 +223,7 @@ test.each([
 			expect(calls.filter(method => method === "deezer.pageTrack")).toHaveLength(2);
 			expect(calls).toContain(target === "lyrics" ? "song.getLyrics" : "album.getData");
 		}
-		if (mode === "anonymous") {
+		if (mode !== "authenticated") {
 			expect(calls).toContain("logout");
 			expect(calls.slice(calls.indexOf("logout") + 1)).toEqual([]);
 			expect(messages).toEqual(["authenticated"]);
@@ -240,7 +241,11 @@ test.each([
 	}
 }, 15_000);
 
-test.each(["clean", "lossless", "tag", "comments", "signed", "secret"])(
+test.each([
+	"clean", "lossless", "tag", "comments", "signed", "secret",
+	"license", "track", "gateway", "newlicense", "newgateway",
+	"account", "denied", "optional", "short", "next", "count", "row", "mismatch",
+])(
 	"runs the engine and inspects %s source bytes before publication", async mode => {
 		const { start, rotate, checkPrivacy, data, env } = fixture({
 			...program, entry: new URL("./engine-provider.ts", import.meta.url),

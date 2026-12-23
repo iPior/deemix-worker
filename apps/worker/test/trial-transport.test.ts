@@ -158,7 +158,7 @@ test("limits per-operation and job retries, never repeating login or accepting g
 	dz.gw.api_token = "mock";
 	const call = vi.spyOn(transport, "json").mockImplementation(async (_kind, url) =>
 		url.searchParams.get("method") === "deezer.getUserData" ?
-			{ error: [], results: { checkForm: "valid" } } : { error: { GATEWAY_ERROR: "invalid api token" } });
+			{ error: [], results: { checkForm: "valid", USER: { USER_ID: 1 } } } : { error: { GATEWAY_ERROR: "invalid api token" } });
 	await expect(dz.gw.api_call("track")).rejects.toThrow("Denied");
 	expect(call).toHaveBeenCalledTimes(3);
 	call.mockResolvedValue({ error: { GATEWAY_ERROR: "invalid api token" } });
@@ -188,4 +188,56 @@ test("caps media before forwarding a byte beyond the limit, even without a decla
 	}
 	await expect(read()).rejects.toThrow("Denied");
 	expect(bytes).toBe(128 * MiB);
+});
+
+test.each(["metadata", "media", "redirect", "error", "split", "whitespace"])(
+	"rejects a short Content-Length on %s before accepting the response", async mode => {
+		const client = new Fixture();
+		respond = res => {
+			if (received.length > 1) return res.end("{}");
+			const status = mode === "redirect" ? 302 : mode === "error" ? 503 : 200;
+			res.writeHead(status, { location: "/next", "content-length": "2" });
+			if (mode === "split") {
+				res.write("{}");
+				setTimeout(() => res.end("more"), 20);
+			} else res.end(mode === "whitespace" ? "{}\r\n" : "{}more");
+		};
+		async function consume() {
+			if (mode !== "media") return client.json("api", api);
+			let size = 0;
+			for await (const chunk of client.stream("https://fixture.invalid/media")) size += chunk.length;
+			return size;
+		}
+		await expect(consume()).rejects.toThrow("Denied");
+		expect(received).toHaveLength(1);
+	}
+);
+
+test.each([
+	[0, "valid"], ["0", "valid"], [null, "valid"], [undefined, "valid"], [2, "valid"], [-1, "valid"],
+	[1.5, "valid"], ["1", "valid"], [1, ""], [1, "   "], [1, null], [1, 1], [1, "a\nb"], [1, "valid"],
+])("checks refresh identity and token before replay %#", async (id, token) => {
+	const transport = new Fixture();
+	const session = new Deezer(denied, transport);
+	const calls: string[] = [];
+	transport.json = async (_, url) => {
+		const method = url.searchParams.get("method")!;
+		calls.push(method);
+		if (method === "deezer.getUserData") return {
+			error: [], results: { checkForm: calls.length === 1 ? "first" : token, USER: {
+				USER_ID: calls.length === 1 ? 1 : id, OPTIONS: { license_token: "license" },
+				MULTI_ACCOUNT: { ENABLED: false }, SETTING: { global: {} },
+			} },
+		};
+		if (calls.length === 2) return { error: { VALID_TOKEN_REQUIRED: "Invalid CSRF token" } };
+		expect(url.searchParams.get("api_token")).toBe("valid");
+		return { error: [], results: {} };
+	};
+	expect(await session.loginViaArl("synthetic")).toBe(true);
+	const result = session.gw.api_call("track");
+	if (id === 1 && token === "valid") await expect(result).resolves.toEqual({});
+	else {
+		await expect(result).rejects.toThrow();
+		expect(calls).toEqual(["deezer.getUserData", "track", "deezer.getUserData"]);
+	}
 });

@@ -144,7 +144,7 @@ export interface APIContributor {
 }
 
 export interface APIPlaylist {
-	tracks?: { data: unknown[] };
+	tracks?: { data: { id: number | string }[]; total?: number; next?: string | null; prev?: string | null };
 	id?: string;
 	title?: any;
 	description?: string;

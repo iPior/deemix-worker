@@ -32,11 +32,13 @@ export async function generatePlaylistItem(
 		// Get essential playlist info
 		try {
 			playlistAPI = await dz.api.get_playlist(id);
-		} catch {
+		} catch (error) {
+			if (dz.transport) throw error;
 			playlistAPI = null;
 		}
 		// Fallback to gw api if the playlist is private
 		if (!playlistAPI) {
+			dz.transport?.deny();
 			try {
 				const userPlaylist = await dz.gw.get_playlist_page(id);
 				playlistAPI = map_user_playlist(userPlaylist.DATA);
@@ -53,13 +55,21 @@ export async function generatePlaylistItem(
 		}
 	}
 
-	if (dz.transport && (!Number.isSafeInteger(playlistAPI.nb_tracks) || playlistAPI.nb_tracks < 0 ||
-		playlistAPI.nb_tracks > dz.transport.trackLimit || (playlistAPI.tracks &&
-			(!Array.isArray(playlistAPI.tracks.data) || playlistAPI.tracks.data.length > dz.transport.trackLimit)))) dz.transport.deny();
+	if (dz.transport) {
+		const { nb_tracks: count, tracks } = playlistAPI;
+		if (!Number.isSafeInteger(count) || count < 0 || count > dz.transport.trackLimit) dz.transport.deny();
+		if (tracks !== undefined && (!Array.isArray(tracks?.data) || tracks.data.length !== count ||
+			(tracks.total !== undefined && tracks.total !== count) || tracks.next != null || tracks.prev != null ||
+			tracks.data.some(row => !row || !["number", "string"].includes(typeof row.id) ||
+				!/^[-]?[1-9]\d*$/.test(String(row.id)) || !Number.isSafeInteger(Number(row.id))))) dz.transport.deny();
+	}
 	if (!playlistTracksAPI) {
 		playlistTracksAPI = await dz.gw.get_playlist_tracks(id);
 	}
-	if (dz.transport && playlistTracksAPI.length !== playlistAPI.nb_tracks) dz.transport.deny();
+	if (dz.transport && (playlistTracksAPI.length !== playlistAPI.nb_tracks ||
+		playlistAPI.tracks?.data.some((row, index) => String(row.id) !== String(playlistTracksAPI[index].SNG_ID)))) {
+		dz.transport.deny();
+	}
 	playlistAPI.various_artist = await dz.api.get_artist(5080); // Useful for save as compilation
 
 	const totalSize = playlistTracksAPI.length;

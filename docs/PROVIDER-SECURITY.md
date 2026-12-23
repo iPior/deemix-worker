@@ -153,6 +153,12 @@ peer before submitting HTTP. It uses neither a proxy nor pooled sockets.
 The exact CDN list is empty. Media streams therefore fail closed outside
 synthetic fixtures. Streams have no credentials in headers. Artwork, alternate
 probes, short links, plugins, sidecars and alternate track searches are disabled.
+The child waits for the peer to close and verifies framing and declared lengths
+before accepting a response or following a redirect. It stops on account or
+permission errors, including during optional lookups. Gateway token refresh
+requires a usable token and the same positive numeric account ID as login.
+When present, embedded playlist tracks must match the declared size and
+gateway ordering, with no continuation.
 
 | Scope | Maximum |
 | --- | --- |
@@ -173,7 +179,12 @@ restoring capacity.
 
 The scanner checks the stream and then the exact file being hashed. It
 rejects recognized URLs, known private values, common source tags and invalid
-headers. Only FLAC with a final STREAMINFO block is accepted. These checks
+headers. The child remembers original and refreshed gateway, license and
+track tokens only in memory. It limits the private list to 128 values and
+each observed token to 4096 bytes. It checks each chunk before writing and
+rescans the private file if new tokens arrive during the write. Bytes already
+written before a token becomes known can remain in private temporary storage
+until cleanup. Only FLAC with a final STREAMINFO block is accepted. These checks
 can reject legitimate files and cannot detect arbitrary encoded or hidden
 data. Treat all media, temporary data and backups as private. Synthetic
 header fixtures exercise the pipeline without establishing audio quality

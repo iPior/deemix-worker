@@ -82,6 +82,7 @@ export class GW {
 	httpHeaders: any;
 	cookieJar: any;
 	api_token: any;
+	private accountId?: number;
 
 	constructor(
 		cookieJar, headers,
@@ -140,6 +141,8 @@ export class GW {
 			}
 			throw new GWAPIError();
 		}
+		this.transport?.observe(result_json);
+		if (this.transport && (!result_json?.error || typeof result_json.error !== "object")) this.transport.deny();
 		if (result_json.error.length || Object.keys(result_json.error).length) {
 			if (
 				JSON.stringify(result_json.error) ===
@@ -152,8 +155,9 @@ export class GW {
 				this.api_token = await this._get_token();
 				return this.api_call(method, args, params, true);
 			}
+			// Unknown errors can include account and content denials.
+			this.transport?.deny();
 			if (result_json.payload && result_json.payload.FALLBACK) {
-				this.transport?.deny();
 				Object.keys(result_json.payload.FALLBACK).forEach((key) => {
 					args[key] = result_json.payload.FALLBACK[key];
 				});
@@ -162,6 +166,17 @@ export class GW {
 			throw new GWAPIError();
 		}
 		if (method === "deezer.getUserData") {
+			if (this.transport) {
+				const id = result_json.results?.USER?.USER_ID;
+				const token = result_json.results?.checkForm;
+				if (!Number.isSafeInteger(id) || id <= 0 || (this.accountId !== undefined && id !== this.accountId) ||
+					typeof token !== "string" || !/^[!-~]{1,4096}$/.test(token) || token === "null") {
+					this.api_token = null;
+					this.onLoggedOut?.();
+					this.transport.deny();
+				}
+				this.accountId = id;
+			}
 			if (result_json.results.USER?.USER_ID === 0) this.onLoggedOut?.();
 			if (!this.api_token && !this.sessionExpired?.()) this.api_token = result_json.results.checkForm;
 		}
@@ -530,8 +545,9 @@ export class GW {
 		if (parseInt(sng_id) > 0) {
 			try {
 				body = await this.get_track_page(sng_id);
-			} catch {
-				/* nothing */
+				if (!body) this.transport?.deny();
+			} catch (error) {
+				if (this.transport) throw error;
 			}
 		}
 

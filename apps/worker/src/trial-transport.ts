@@ -26,6 +26,8 @@ export function publicAddress(address: string) {
 
 class Unavailable extends Error {}
 
+type Exchange = IncomingMessage & { framed: Promise<boolean> };
+
 const hosts = { api: "api.deezer.com", gateway: "www.deezer.com", media: "media.deezer.com" };
 type Purpose = keyof typeof hosts;
 
@@ -45,7 +47,23 @@ export class TrialTransport implements ProviderTransport {
 	protected readonly cdns: ReadonlySet<string> = new Set();
 	protected readonly inactivity: number = 15_000;
 
-	constructor(readonly deny: () => never, readonly write: ProviderTransport["write"]) {}
+	constructor(
+		readonly deny: () => never, readonly write: ProviderTransport["write"],
+		private readonly secrets: string[] = [],
+	) {}
+
+	// Observe bounded JSON before the SDK maps, drops or replaces tokens.
+	// Retain old values across refresh, only in the one-job child.
+	observe(response: unknown) {
+		if (!response || typeof response !== "object") return;
+		for (const [key, value] of Object.entries(response)) {
+			if (typeof value === "object") this.observe(value);
+			if (typeof value !== "string" || !value || !/^(?:checkForm|(?:access_|license_|track_|api_)?token)$/i.test(key)) continue;
+			if (this.secrets.includes(value)) continue;
+			if (this.secrets.length >= 128 || Buffer.byteLength(value) > 4096) return this.deny();
+			this.secrets.push(value);
+		}
+	}
 
 	retry(repeated: boolean) {
 		if (repeated || --this.retries < 0) this.deny();
@@ -92,11 +110,41 @@ export class TrialTransport implements ProviderTransport {
 		const pinned = new SocketAddress({ address, family: isIP(address) === 6 ? "ipv6" : "ipv4" });
 		const socket = this.dial(pinned.address, url.hostname);
 		socket.setTimeout(this.inactivity, () => socket.destroy(new Error("Timeout")));
-		return new Promise<IncomingMessage>((resolve, reject) => {
+		return new Promise<Exchange>((resolve, reject) => {
 			socket.once("error", reject);
 			socket.once("close", () => reject(new Error("Disconnected")));
 			socket.once("secureConnect", () => {
 				if (!socket.authorized || socket.remoteAddress !== pinned.address) return socket.destroy();
+				// The HTTP parser can report a complete message and then emit
+				// an error for trailing bytes. Wait for the dedicated peer to
+				// close, including bytes arriving in a separate TLS record.
+				let failed = false;
+				let response: IncomingMessage | undefined;
+				let header: Buffer = Buffer.alloc(0);
+				let bodyBytes: number | undefined;
+				const framed = new Promise<boolean>(finish => {
+					socket.once("error", () => { failed = true; });
+					socket.once("close", () => {
+						const size = response?.headers["content-length"];
+						finish(!failed && socket.readableEnded && (size === undefined || Number(size) === bodyBytes));
+					});
+				});
+				socket.on("data", (chunk: Buffer) => {
+					if (response?.complete) {
+						failed = true;
+						socket.destroy();
+						return;
+					}
+					if (bodyBytes !== undefined) bodyBytes += chunk.length;
+					else {
+						header = Buffer.concat([header, chunk]);
+						const end = header.indexOf("\r\n\r\n");
+						if (end >= 0) {
+							bodyBytes = header.length - end - 4;
+							header = Buffer.alloc(0);
+						}
+					}
+				});
 				// Hand HTTP only the already authenticated socket. No agent,
 				// second resolution, ambient proxy or connection reuse.
 				const req = request(url, {
@@ -106,8 +154,19 @@ export class TrialTransport implements ProviderTransport {
 						"accept-encoding": "identity", connection: "close",
 						...(cookie && { cookie }), ...(body !== undefined && { "content-type": "application/json" }),
 					},
-				}, resolve);
-				req.on("error", reject);
+				}, message => {
+					response = message;
+					// The wire request already said Connection: close. Detach
+					// the parser at the declared length without locally closing
+					// the connection. There is no agent to reuse this socket.
+					req.shouldKeepAlive = true;
+					resolve(Object.assign(message, { framed }));
+				});
+				req.on("information", () => socket.destroy());
+				req.on("error", error => {
+					failed = true;
+					reject(error);
+				});
 				req.on("upgrade", () => socket.destroy());
 				req.end(JSON.stringify(body));
 			});
@@ -128,7 +187,7 @@ export class TrialTransport implements ProviderTransport {
 					if (size > limit || this.remaining < 0) this.deny();
 					if (status === 200) yield chunk;
 				}
-				if (!response.complete || (length !== undefined && size !== Number(length))) this.deny();
+				if (!response.complete || !(await response.framed) || (length !== undefined && size !== Number(length))) this.deny();
 				if (status === 200) return;
 				if (status === 401 || status === 403) this.deny();
 				if (![301, 302, 303, 307, 308].includes(status)) throw new Unavailable("Provider unavailable");

@@ -63,7 +63,11 @@ export class API {
 			throw new APIError("Deezer API request failed");
 		}
 
+		this.transport?.observe(response);
 		if (response?.error) {
+			// Only data absence and the two bounded transient codes are
+			// non-terminal for restricted sessions, including optional lookups.
+			if (![4, 700, 800].includes(response.error.code)) this.transport?.deny();
 			switch (response.error.code) {
 				case 4:
 				case 700:
@@ -73,10 +77,8 @@ export class API {
 				case 100:
 					throw new ItemsLimitExceededException("Item limit exceeded");
 				case 200:
-					this.transport?.deny();
 					throw new PermissionException("Permission denied");
 				case 300:
-					this.transport?.deny();
 					throw new InvalidTokenException("Invalid access token");
 				case 500:
 					throw new WrongParameterException("Invalid parameter");

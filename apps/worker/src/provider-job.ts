@@ -34,8 +34,9 @@ export function serveProvider(generate?: Parameters<typeof createDeemixRunner>[1
 			process.on("message", confirm);
 			send({ type: "own", name });
 		});
-		const writer = trialWriter(directory, own, fail, () => process.exit(2), [arl, directory]);
-		const session = new Deezer(fail, new TrialTransport(fail, writer));
+		const secrets = [arl, directory];
+		const writer = trialWriter(directory, own, fail, () => process.exit(2), secrets);
+		const session = new Deezer(fail, new TrialTransport(fail, writer, secrets));
 		try {
 			if (!await session.loginViaArl(arl) || !authenticated(session)) return send({ type: "failed" });
 		} catch {

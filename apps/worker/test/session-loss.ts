@@ -27,14 +27,14 @@ TrialTransport.prototype.json = async (kind, url, body) => {
 	const method = url.searchParams.get("method");
 	record(method ?? "media");
 	if (method === "deezer.getUserData") {
-		const revoked = refreshing && mode === "anonymous";
+		const revoked = refreshing && mode !== "authenticated";
 		if (refreshing) {
 			record(revoked ? "logout" : "renewed");
 			// The other track's in-flight page completes just after refresh.
 			setImmediate(sibling.resolve);
 		}
-		return { error: [], results: { checkForm: "token", USER: {
-			USER_ID: revoked ? 0 : 1, OPTIONS: { license_token: "synthetic", web_hq: true },
+		return { error: [], results: { checkForm: revoked && mode === "badtoken" ? "   " : "token", USER: {
+			USER_ID: revoked && mode === "anonymous" ? 0 : revoked && mode === "changed" ? 2 : 1, OPTIONS: { license_token: "synthetic", web_hq: true },
 			MULTI_ACCOUNT: { ENABLED: false }, SETTING: { global: { language: "en" } },
 		} } };
 	}

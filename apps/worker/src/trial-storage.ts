@@ -20,8 +20,9 @@ export function trialWriter(
 		const name = basename(path);
 		if (path !== join(directory, name) || !/^track-0[1-5]\.(mp3|flac)$/.test(name)) deny();
 		try {
+			let checked = secrets.length;
 			const inspect = secrets.length ? inspectAudio(name, secrets, deny) : undefined;
-			const file = await open(path, "wx", 0o600);
+			const file = await open(path, "wx+", 0o600);
 			try {
 				// Wait for durable ownership before writing even the first byte.
 				await own(name);
@@ -41,6 +42,14 @@ export function trialWriter(
 				}
 				inspect?.();
 				await file.sync();
+				// A parallel lookup may have learned a new token during the
+				// transfer. Check the same descriptor again before completion.
+				while (checked < secrets.length) {
+					const scan = inspectAudio(name, secrets.slice(checked), deny);
+					checked = secrets.length;
+					for await (const chunk of file.createReadStream({ autoClose: false, start: 0 })) scan(chunk);
+					scan();
+				}
 			} finally {
 				await file.close();
 			}
@@ -56,13 +65,16 @@ export function trialWriter(
 export function inspectAudio(
 	name: string, secrets: string[], reject = () => { throw new Error("Invalid provider output"); },
 ) {
+	let learned = secrets.length;
 	const needles = secrets.filter(Boolean).map(value => Buffer.from(value));
 	for (const version of [2, 3, 4]) needles.push(Buffer.from([0x49, 0x44, 0x33, version, 0]));
-	const overlap = Math.max(128, ...needles.map(value => value.length));
+	// Keep enough overlap for a newly observed token spanning this boundary.
+	const overlap = Math.max(4096, ...needles.map(value => value.length));
 	let tail: Buffer = Buffer.alloc(0);
 	let header: Buffer = Buffer.alloc(0);
 	return (chunk?: Buffer) => {
 		if (chunk) {
+			while (learned < secrets.length) needles.push(Buffer.from(secrets[learned++]!));
 			const window = Buffer.concat([tail, chunk]);
 			if (needles.some(value => window.includes(value)) || /https?:\/\/|APETAGEX/i.test(window.toString("latin1"))) reject();
 			if (header.length < 44) header = Buffer.concat([header, chunk.subarray(0, 44 - header.length)]);
