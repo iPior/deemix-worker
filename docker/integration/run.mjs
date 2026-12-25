@@ -1,6 +1,6 @@
 // Run from the repository root. The only inputs are this checkout and a local Docker engine.
 import { spawn } from "node:child_process";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate as yieldTurn, setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import {
 	cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, statfsSync, writeFileSync,
@@ -38,13 +38,36 @@ function scanTree(folder) {
 }
 let scope, window;
 const shutdown = new AbortController();
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-	process.on(signal, () => {
-		process.exitCode = 1;
-		shutdown.abort();
-		window?.close();
-	});
+function interrupt() {
+	process.exitCode = 1;
+	shutdown.abort();
+	window?.close();
 }
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, interrupt);
+
+// A broken consumer can report failure on a later write, even during rollback.
+// Keep these handlers for the process lifetime. Never wait for diagnostics to
+// drain or attempt to report a diagnostic failure through the same stream.
+function reporter(stream) {
+	let broken = false;
+	function fail() {
+		broken = true;
+		interrupt();
+	}
+	stream.on("error", fail);
+	return message => {
+		if (broken) return;
+		try {
+			stream.write(message + "\n", error => {
+				if (error) fail();
+			});
+		} catch {
+			fail();
+		}
+	};
+}
+const progress = reporter(process.stdout);
+const diagnostic = reporter(process.stderr);
 
 // Supervise the CLI separately from the container. Wait for actual closure
 // before reconciling a lost create response or removing a running container.
@@ -67,8 +90,13 @@ async function docker(args, timeout = 30_000, signal) {
 	signal?.addEventListener("abort", stop, { once: true });
 	try {
 		let size = 0;
+		let readFailed = false;
 		const output = [[], []];
 		for (const [i, stream] of [child.stdout, child.stderr].entries()) {
+			stream.on("error", () => {
+				readFailed = true;
+				stop();
+			});
 			stream.on("data", bytes => {
 				size += bytes.length;
 				if (size > (16 << 20)) stop();
@@ -82,7 +110,7 @@ async function docker(args, timeout = 30_000, signal) {
 		const [stdout, stderr] = output.map(parts => Buffer.concat(parts));
 		scan(stdout);
 		scan(stderr);
-		check(status === 0 && size <= (16 << 20));
+		check(!readFailed && status === 0 && size <= (16 << 20));
 		return stdout.toString().trim();
 	} finally {
 		clearTimeout(timer);
@@ -134,17 +162,36 @@ async function run(phase) {
 		window.active();
 		scanTree(data);
 	}
-	console.log("Offline checks passed", phase);
+	progress("Offline checks passed " + phase);
+	await yieldTurn();
 }
 
+// Register ownership before spawning the build. A lost CLI reply can hide
+// a tag already committed by the daemon. Only reconcile our random tag.
+let buildStarted = false;
 let built = false;
+async function removeImage() {
+	if (!buildStarted) return;
+	for (let attempt = 0; ; attempt++) {
+		try {
+			await docker(["image", "rm", image]);
+			return;
+		} catch (error) {
+			if (built || attempt >= 5) throw error;
+			await delay(250);
+		}
+	}
+}
 let success = false;
 try {
 	for (const dir of [home, data, secrets, mock]) mkdirSync(dir);
 	const { bavail, bsize, blocks } = statfsSync(data);
 	check(bavail * bsize >= (512 + 64) * 1024 ** 2);
-	console.log("Offline store reports 1 GiB capacity", blocks * bsize === 1024 ** 3);
-	console.log("Live blocked. Durable quota, egress, revocation and authorization require independent verification.");
+	progress("Offline store reports 1 GiB capacity " + (blocks * bsize === 1024 ** 3));
+	progress("Live blocked. Durable quota, egress, revocation and authorization require independent verification.");
+	await yieldTurn();
+	shutdown.signal.throwIfAborted();
+	buildStarted = true;
 	await docker(["build", "-q", "-t", image, "."], 600_000, shutdown.signal);
 	built = true;
 	try {
@@ -181,16 +228,19 @@ try {
 	shutdown.signal.throwIfAborted();
 	success = true;
 } catch {
-	console.error("Offline drill failed. Inspect isolated synthetic state locally. Live use blocked.");
+	diagnostic("Offline drill failed. Inspect isolated synthetic state locally. Live use blocked.");
 	process.exitCode = 1;
 } finally {
 	try {
-		if (built) await docker(["image", "rm", image]);
-		else rmSync(secrets, { recursive: true, force: true });
-		if (shutdown.signal.aborted) console.error("Interrupted. Synthetic state remains isolated.");
+		try {
+			if (!built) rmSync(secrets, { recursive: true, force: true });
+		} finally {
+			await removeImage();
+		}
+		if (shutdown.signal.aborted) diagnostic("Interrupted. Synthetic state remains isolated.");
 		else if (success) rmSync(root, { recursive: true, force: true });
 	} catch {
-		console.error("Cleanup incomplete. Inspect disposable Docker resources and private temporary storage.");
+		diagnostic("Cleanup incomplete. Inspect disposable Docker resources and private temporary storage.");
 		process.exitCode = 1;
 	}
 }

@@ -281,8 +281,11 @@ temporary tree. On failure keep the private `offline-integration-*` directory
 isolated. Check for residual containers, mounts and images locally before
 disposing of the exact failed run. Never publish its raw files or diagnostics.
 
-During a drill, SIGINT, SIGTERM and SIGHUP stop further trial operations.
-Wait for cleanup and the rollback result. SIGKILL, host loss and Docker
+During a drill, SIGINT, SIGTERM, SIGHUP and output errors stop further
+trial operations. Keep both output streams open. A disconnected consumer
+may only be detected on a later write. Wait for cleanup and the rollback
+result. If output is lost, check the exit status and inspect resources locally.
+SIGKILL, host loss and Docker
 failures can prevent cleanup. Before restarting, keep the store isolated.
 Inspect the local engine for containers with the `offline.operation` label.
 Match each to this run by its exact temporary bind source and generated
