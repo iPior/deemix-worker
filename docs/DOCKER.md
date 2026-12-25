@@ -240,3 +240,46 @@ events, allow long-lived streams and forward `Last-Event-ID` on reconnects.
 Pass through `Range`, `Content-Range`, `Content-Length` and 206 responses.
 Avoid caching or transforming file bytes. Clients behind the same proxy
 share the worker's 60 requests per minute per direct client IP.
+
+## Offline integration drill
+
+Use the same disposable host and clean environment as the offline rehearsal,
+with a local Docker Engine and a private temporary directory outside this
+checkout. Allow at least 576 MiB free there, plus build space. Use no real
+worker settings, credentials, playlists or volumes. From the repository root run
+
+```bash
+node --test docker/integration/policy.test.mjs
+node docker/integration/run.mjs
+```
+
+Expect passing scope tests, a live-blocked notice and passing first, second,
+revoked and rollback stages. The harness builds the release image and mounts
+the test scripts separately. Builds may use registries. Each trial container
+uses a read-only root, a read-only directory of generated credentials, no
+external network or published ports and a loopback-only test client. A fresh
+two-minute window covers all three synthetic provider stages. The fixed account
+and two-track inventory exist only in the fixture.
+
+The first container exits with a retained result, an active child and queued
+work. The host scans a private backup and atomically replaces the synthetic
+credential. The next container reopens the same disposable bind mount,
+checks recovery and cancellation, reconnects SSE, interrupts HTTP reads and
+resumes by range, checks positional headers, sizes and SHA-256, acknowledges
+files and verifies cleanup. The final provider container rejects a simulated
+revocation without replay. The peer supplies inert bytes directly to the
+worker IPC and storage path. SDK and engine coverage comes separately from
+the [offline worker tests](PROVIDER-SECURITY.md#offline-verification).
+
+The host checks for known private values in captured output and stored files.
+The container checks logs, events, scratch and transfers. After success,
+failure or timeout the harness attempts container removal, credential removal
+and authenticated mock rollback on separate storage. Success removes the
+temporary tree. On failure keep the private `offline-integration-*` directory
+isolated. Check for residual containers, mounts and images locally before
+disposing of the exact failed run. Never publish its raw files or diagnostics.
+
+The store reports filesystem capacity only. The bind mount here did not
+report 1 GiB. Even an exact capacity reading cannot establish a dedicated
+durable quota. Keep the [activation checks](PROVIDER-SECURITY.md#activation-checks)
+blocked until independent evidence is available.

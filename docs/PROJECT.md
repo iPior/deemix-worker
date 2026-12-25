@@ -209,9 +209,10 @@ resume from its last received event.
     [activation checks](PROVIDER-SECURITY.md#activation-checks) still block live use.
 11. Phase 11A isolates and bounds the offline trial. Run the
     [Docker rehearsal](DOCKER.md#offline-provider-rehearsal) with synthetic credentials.
-    Phase 11B requires independent review and merge of 11A, explicit live
-    approval and a separate change. Only then test authorized content,
-    transfers, cancellation and recovery, and restore the disabled state.
+    Phase 11B adds a [synthetic recreation drill](DOCKER.md#offline-integration-drill).
+    Live compatibility remains unverified. Keep provider work disabled until
+    the [activation checks](PROVIDER-SECURITY.md#activation-checks) pass and
+    an independently reviewed change and explicit live approval cover the trial.
 12. Set general multi-job quotas, service-wide rate limits, monitoring and
     production deployment controls. Keep trial limits in force.
 13. Prepare distribution of the CLI and worker image with version compatibility,
