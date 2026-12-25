@@ -62,3 +62,43 @@ test("expiry stops active work and prevents any later read even after clock roll
 	assert.equal(reads, 1);
 	window.close();
 });
+
+for (const mode of ["frozen", "rolled back", "forward"]) {
+	test("blocks late reads and aborts active work after a synchronous wait with wall clock " + mode, async () => {
+		let time = expected.expires - 100;
+		const window = openWindow(expected, () => time);
+		let reads = 0;
+		const runner = window.guard(async (_, signal) => {
+			reads++;
+			return signal;
+		});
+		try {
+			const active = await runner(request, new AbortController().signal);
+			assert(!active.aborted);
+			if (mode === "forward") time = expected.expires;
+			else {
+				Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+				if (mode === "rolled back") time = start;
+			}
+			await assert.rejects(runner(request, new AbortController().signal), /Denied/);
+			assert.equal(reads, 1);
+			assert(active.aborted);
+			assert.throws(window.active, /Denied/);
+		} finally {
+			window.close();
+		}
+	});
+}
+
+test("recreation cannot renew an expired monotonic deadline after wall clock rollback", () => {
+	const original = openWindow(expected, () => expected.expires - 50);
+	try {
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+		assert.throws(() => {
+			const next = openWindow(expected, now, original.deadline);
+			next.close();
+		}, /Denied/);
+	} finally {
+		original.close();
+	}
+});

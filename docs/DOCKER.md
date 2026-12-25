@@ -249,17 +249,19 @@ checkout. Allow at least 576 MiB free there, plus build space. Use no real
 worker settings, credentials, playlists or volumes. From the repository root run
 
 ```bash
-node --test docker/integration/policy.test.mjs
+node --test docker/integration/*.test.mjs
 node docker/integration/run.mjs
 ```
 
-Expect passing scope tests, a live-blocked notice and passing first, second,
+Expect passing scope and interruption tests, a live-blocked notice and passing first, second,
 revoked and rollback stages. The harness builds the release image and mounts
 the test scripts separately. Builds may use registries. Each trial container
 uses a read-only root, a read-only directory of generated credentials, no
 external network or published ports and a loopback-only test client. A fresh
-two-minute window covers all three synthetic provider stages. The fixed account
-and two-track inventory exist only in the fixture.
+two-minute window covers all three synthetic provider stages. Each checks
+the earlier of the wall-clock expiry and the original host monotonic deadline.
+Use only local Linux Docker containers sharing the host monotonic clock.
+The fixed account and two-track inventory exist only in the fixture.
 
 The first container exits with a retained result, an active child and queued
 work. The host scans a private backup and atomically replaces the synthetic
@@ -278,6 +280,17 @@ and authenticated mock rollback on separate storage. Success removes the
 temporary tree. On failure keep the private `offline-integration-*` directory
 isolated. Check for residual containers, mounts and images locally before
 disposing of the exact failed run. Never publish its raw files or diagnostics.
+
+During a drill, SIGINT, SIGTERM and SIGHUP stop further trial operations.
+Wait for cleanup and the rollback result. SIGKILL, host loss and Docker
+failures can prevent cleanup. Before restarting, keep the store isolated.
+Inspect the local engine for containers with the `offline.operation` label.
+Match each to this run by its exact temporary bind source and generated
+image tag. Stop and remove only those confirmed containers by full ID.
+Verify no child remains or mount is in use before removing synthetic
+credentials, the isolated data and the generated image tag. If the drill
+was interrupted before rollback, repeat it with a fresh temporary directory
+to verify mock health and provider refusal. Never reuse the interrupted store.
 
 The store reports filesystem capacity only. The bind mount here did not
 report 1 GiB. Even an exact capacity reading cannot establish a dedicated

@@ -1,5 +1,6 @@
 // Run from the repository root. The only inputs are this checkout and a local Docker engine.
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import {
 	cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, statfsSync, writeFileSync,
@@ -35,38 +36,99 @@ function scanTree(folder) {
 		}
 	}
 }
-function docker(args, timeout = 30_000) {
-	const { status, stdout, stderr } = spawnSync("docker", args, {
-		env: { HOME: home, PATH: process.env.PATH }, timeout, maxBuffer: 16 << 20, killSignal: "SIGKILL",
+let scope, window;
+const shutdown = new AbortController();
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+	process.on(signal, () => {
+		process.exitCode = 1;
+		shutdown.abort();
+		window?.close();
 	});
-	scan(stdout);
-	scan(stderr);
-	if (status !== 0) console.error("Docker operation failed", args[0]);
-	check(status === 0);
-	return stdout.toString().trim();
 }
 
-let scope, window;
-function run(phase) {
+// Supervise the CLI separately from the container. Wait for actual closure
+// before reconciling a lost create response or removing a running container.
+// Cleanup and rollback have independent timeouts and survive repeated signals.
+async function docker(args, timeout = 30_000, signal) {
+	signal?.throwIfAborted();
+	const child = spawn("docker", args, {
+		env: { HOME: home, PATH: process.env.PATH }, detached: true, stdio: ["ignore", "pipe", "pipe"],
+	});
+	const stop = () => {
+		// The detached process group also owns any CLI helpers holding the pipes.
+		if (!child.pid) return;
+		try {
+			process.kill(-child.pid, "SIGKILL");
+		} catch (error) {
+			if (error.code !== "ESRCH") child.kill("SIGKILL");
+		}
+	};
+	const timer = setTimeout(stop, timeout);
+	signal?.addEventListener("abort", stop, { once: true });
+	try {
+		let size = 0;
+		const output = [[], []];
+		for (const [i, stream] of [child.stdout, child.stderr].entries()) {
+			stream.on("data", bytes => {
+				size += bytes.length;
+				if (size > (16 << 20)) stop();
+				else output[i].push(bytes);
+			});
+		}
+		const status = await new Promise((resolve, reject) => {
+			child.once("error", reject);
+			child.once("close", resolve);
+		});
+		const [stdout, stderr] = output.map(parts => Buffer.concat(parts));
+		scan(stdout);
+		scan(stderr);
+		check(status === 0 && size <= (16 << 20));
+		return stdout.toString().trim();
+	} finally {
+		clearTimeout(timer);
+		signal?.removeEventListener("abort", stop);
+	}
+}
+
+async function removeContainer(id, label) {
+	// The daemon may have committed creation before the CLI was interrupted.
+	// Recover only this unique operation's ID, never a name or image match.
+	if (!id) {
+		for (let attempt = 0; attempt < 5 && !id; attempt++) {
+			await delay(200);
+			id = await docker(["ps", "-a", "-q", "--no-trunc", "--filter", "label=" + label]);
+		}
+	}
+	check(/^[a-f0-9]{64}$/.test(id));
+	await docker(["rm", "-f", id]);
+}
+
+async function run(phase) {
 	const rollback = phase === "rollback";
+	const command = (args, timeout = 30_000) => rollback
+		? docker(args, timeout)
+		: docker(args, Math.min(timeout, window.active()), window.signal);
+	const label = "offline.operation=" + randomUUID();
 	const mount = (src, dest, ro = false) => ["--mount", "type=bind,src=" + src + ",dst=" + dest + (ro ? ",readonly" : "")];
-	const args = ["create", "--network", "none", "--read-only", "--user", "1000:1000", "--no-healthcheck",
+	const args = ["create", "--label", label, "--network", "none", "--read-only", "--user", "1000:1000", "--no-healthcheck",
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--ulimit", "core=0", "--log-driver", "none",
 		"--tmpfs", "/tmp:size=16m,mode=0700,uid=1000,gid=1000,noexec,nosuid,nodev",
 		...mount(import.meta.dirname, "/app/docker/integration", true), ...mount(rollback ? mock : data, "/data"),
 		...(rollback ? [] : mount(secrets, "/private", true)), image, "node", "--disable-warning=ExperimentalWarning",
-		...(rollback ? ["docker/integration/rollback.mjs"] : ["docker/integration/drill.mjs", phase, JSON.stringify(scope)])];
-	const id = docker(args);
-	check(/^[a-f0-9]{64}$/.test(id));
+		...(rollback ? ["docker/integration/rollback.mjs"] : ["docker/integration/drill.mjs", phase, JSON.stringify(scope), String(window.deadline)])];
+	let id;
 	try {
+		const result = await command(args);
+		check(/^[a-f0-9]{64}$/.test(result));
+		id = result;
 		const isolation = "{{.HostConfig.NetworkMode}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.Privileged}}" +
 			" {{len .HostConfig.PortBindings}} {{.HostConfig.RestartPolicy.Name}}" +
 			'{{range .Mounts}}{{if eq .Destination "/private"}} {{.RW}}{{end}}{{end}}';
-		check(docker(["inspect", "-f", isolation, id]) === "none true false 0 no" + (rollback ? "" : " false"));
-		docker(["start", "-a", id], rollback ? 30_000 : window.active());
-		check(docker(["inspect", "-f", "{{.State.Status}} {{.State.ExitCode}}", id]) === "exited 0");
+		check(await command(["inspect", "-f", isolation, id]) === "none true false 0 no" + (rollback ? "" : " false"));
+		await command(["start", "-a", id], rollback ? 30_000 : window.active());
+		check(await command(["inspect", "-f", "{{.State.Status}} {{.State.ExitCode}}", id]) === "exited 0");
 	} finally {
-		docker(["rm", "-f", id]);
+		await removeContainer(id, label);
 	}
 	if (!rollback) {
 		window.active();
@@ -83,9 +145,10 @@ try {
 	check(bavail * bsize >= (512 + 64) * 1024 ** 2);
 	console.log("Offline store reports 1 GiB capacity", blocks * bsize === 1024 ** 3);
 	console.log("Live blocked. Durable quota, egress, revocation and authorization require independent verification.");
-	docker(["build", "-q", "-t", image, "."], 600_000);
+	await docker(["build", "-q", "-t", image, "."], 600_000, shutdown.signal);
 	built = true;
 	try {
+		shutdown.signal.throwIfAborted();
 		scope = fixtureScope(Date.now());
 		window = openWindow(scope);
 		writeFileSync(join(secrets, "bearer"), bearer, { mode: 0o400 });
@@ -96,7 +159,7 @@ try {
 			sensitive.push(value);
 			writeFileSync(join(secrets, "next"), value, { mode: 0o400, flag: "wx" });
 			renameSync(join(secrets, "next"), join(secrets, "credential"));
-			run(phase);
+			await run(phase);
 			const db = statSync(join(data, "deemix-worker-provider/jobs.sqlite"));
 			const current = [db.dev, db.ino, db.birthtimeMs].join("/");
 			if (phase === "first") {
@@ -105,23 +168,27 @@ try {
 				cpSync(data, backup, { recursive: true });
 				scanTree(backup);
 			} else check(identity === current);
+			window.active();
 		}
 	} finally {
 		window?.close();
 		try {
 			rmSync(secrets, { recursive: true, force: true });
 		} finally {
-			run("rollback");
+			await run("rollback");
 		}
 	}
+	shutdown.signal.throwIfAborted();
 	success = true;
 } catch {
 	console.error("Offline drill failed. Inspect isolated synthetic state locally. Live use blocked.");
 	process.exitCode = 1;
 } finally {
 	try {
-		if (built) docker(["image", "rm", image]);
-		if (success) rmSync(root, { recursive: true, force: true });
+		if (built) await docker(["image", "rm", image]);
+		else rmSync(secrets, { recursive: true, force: true });
+		if (shutdown.signal.aborted) console.error("Interrupted. Synthetic state remains isolated.");
+		else if (success) rmSync(root, { recursive: true, force: true });
 	} catch {
 		console.error("Cleanup incomplete. Inspect disposable Docker resources and private temporary storage.");
 		process.exitCode = 1;

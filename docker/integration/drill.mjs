@@ -3,29 +3,37 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { buildApp } from "../../apps/worker/dist/app.js";
-import { readConfig } from "../../apps/worker/dist/config.js";
+import { readArl } from "../../apps/worker/dist/credential.js";
+import { providerRunner } from "../../apps/worker/dist/provider.js";
 import { check, openWindow } from "./policy.mjs";
 
 const root = "/data/deemix-worker-provider";
 const credential = "/private/credential";
-const [phase, input] = process.argv.slice(2);
+const [phase, input, limit] = process.argv.slice(2);
 const scope = JSON.parse(input);
-const window = openWindow(scope);
+const window = openWindow(scope, Date.now, Number(limit));
 check(["first", "second", "revoked"].includes(phase));
 check(process.getuid() === 1000 && Object.keys(networkInterfaces()).every(name => name === "lo"));
 check(/Max core file size\s+0\s+0/.test(readFileSync("/proc/self/limits", "utf8")));
 check(/ \/private ro[, ]/.test(readFileSync("/proc/self/mountinfo", "utf8")));
 window.active();
 const token = readFileSync("/private/bearer", "utf8");
-const config = readConfig({
-	WORKER_TOKEN: token, WORKER_DATA_DIR: "/data", WORKER_DEEMIX_JOBS: "true", WORKER_DEEZER_ARL_FILE: credential,
-}, { entry: new URL("./fixture.mjs", import.meta.url) });
-const sensitive = [token, credential, readFileSync(credential, "utf8"), "signed.invalid"];
+// Recheck immediately before the file open, including after synchronous
+// job directory creation and capacity checks inside providerRunner.
+function readCredential() {
+	window.active();
+	return readArl(credential, token, "/data");
+}
+const sensitive = [token, credential, readCredential(), "signed.invalid"];
+const runner = providerRunner({ entry: new URL("./fixture.mjs", import.meta.url) }, readCredential, [token, credential]);
 function scan(value) {
 	for (const needle of sensitive) check(!value.includes(needle));
 }
 const logs = [];
-const app = buildApp({ ...config, runner: window.guard(config.runner), logStream: { write: line => logs.push(line) } });
+window.active();
+const app = buildApp({
+	token, dataDir: "/data", provider: true, runner: window.guard(runner), logStream: { write: line => logs.push(line) },
+});
 window.signal.addEventListener("abort", () => process.exit(2), { once: true });
 const origin = await app.listen({ host: "127.0.0.1", port: 0 });
 async function request(path, status = 200, method = "GET", extra = {}, body) {

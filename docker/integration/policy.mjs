@@ -9,23 +9,41 @@ export function check(ok) {
 	if (!ok) throw new Error("Denied");
 }
 
-export function openWindow(scope, now = Date.now) {
+// Linux CLOCK_MONOTONIC has a common origin on this host and its local
+// Docker containers. A per-process performance.now() would reset on restart.
+const monotonic = () => Number(process.hrtime.bigint() / 1_000_000n);
+
+export function openWindow(scope, now = Date.now, inherited) {
 	check(Number.isSafeInteger(scope?.start) && Number.isSafeInteger(scope.expires));
 	const expected = fixtureScope(scope.start);
 	check(isDeepStrictEqual(scope, expected));
 	const controller = new AbortController();
 	const close = () => controller.abort();
-	function active() {
+	const initial = monotonic() + (expected.expires - now());
+	const deadline = inherited === undefined ? initial : Math.min(initial, inherited);
+	check(Number.isSafeInteger(deadline));
+	function remaining() {
 		const time = now();
-		if (!(expected.start <= time && time < expected.expires)) close();
-		check(!controller.signal.aborted);
-		return expected.expires - time;
+		return time < expected.start ? 0 : Math.min(expected.expires - time, deadline - monotonic());
 	}
-	// A wall-clock rollback cannot extend this relative timer.
-	const timer = setTimeout(close, active());
+	function active() {
+		const budget = remaining();
+		if (!(budget > 0)) close();
+		check(!controller.signal.aborted);
+		return budget;
+	}
+	// Check wall time while waiting on I/O, and independently enforce both
+	// clocks in active() even when synchronous work delays callback delivery.
+	function watch() {
+		const budget = remaining();
+		if (!(budget > 0)) close();
+		else timer = setTimeout(watch, Math.min(100, budget));
+	}
+	const budget = active();
+	let timer = setTimeout(watch, Math.min(100, budget));
 	controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
 	return {
-		active, close, signal: controller.signal,
+		active, close, deadline, signal: controller.signal,
 		guard: runner => async (job, signal, ...args) => {
 			active();
 			check(job.url === expected.url && ["128", "320", "flac"].includes(job.bitrate));
