@@ -240,3 +240,62 @@ events, allow long-lived streams and forward `Last-Event-ID` on reconnects.
 Pass through `Range`, `Content-Range`, `Content-Length` and 206 responses.
 Avoid caching or transforming file bytes. Clients behind the same proxy
 share the worker's 60 requests per minute per direct client IP.
+
+## Offline integration drill
+
+Use the same disposable host and clean environment as the offline rehearsal,
+with a local Docker Engine and a private temporary directory outside this
+checkout. Allow at least 576 MiB free there, plus build space. Use no real
+worker settings, credentials, playlists or volumes. From the repository root run
+
+```bash
+node --test docker/integration/*.test.mjs
+node docker/integration/run.mjs
+```
+
+Expect passing scope and interruption tests, a live-blocked notice and passing first, second,
+revoked and rollback stages. The harness builds the release image and mounts
+the test scripts separately. Builds may use registries. Each trial container
+uses a read-only root, a read-only directory of generated credentials, no
+external network or published ports and a loopback-only test client. A fresh
+two-minute window covers all three synthetic provider stages. Each checks
+the earlier of the wall-clock expiry and the original host monotonic deadline.
+Use only local Linux Docker containers sharing the host monotonic clock.
+The fixed account and two-track inventory exist only in the fixture.
+
+The first container exits with a retained result, an active child and queued
+work. The host scans a private backup and atomically replaces the synthetic
+credential. The next container reopens the same disposable bind mount,
+checks recovery and cancellation, reconnects SSE, interrupts HTTP reads and
+resumes by range, checks positional headers, sizes and SHA-256, acknowledges
+files and verifies cleanup. The final provider container rejects a simulated
+revocation without replay. The peer supplies inert bytes directly to the
+worker IPC and storage path. SDK and engine coverage comes separately from
+the [offline worker tests](PROVIDER-SECURITY.md#offline-verification).
+
+The host checks for known private values in captured output and stored files.
+The container checks logs, events, scratch and transfers. After success,
+failure or timeout the harness attempts container removal, credential removal
+and authenticated mock rollback on separate storage. Success removes the
+temporary tree. On failure keep the private `offline-integration-*` directory
+isolated. Check for residual containers, mounts and images locally before
+disposing of the exact failed run. Never publish its raw files or diagnostics.
+
+During a drill, SIGINT, SIGTERM, SIGHUP and output errors stop further
+trial operations. Keep both output streams open. A disconnected consumer
+may only be detected on a later write. Wait for cleanup and the rollback
+result. If output is lost, check the exit status and inspect resources locally.
+SIGKILL, host loss and Docker
+failures can prevent cleanup. Before restarting, keep the store isolated.
+Inspect the local engine for containers with the `offline.operation` label.
+Match each to this run by its exact temporary bind source and generated
+image tag. Stop and remove only those confirmed containers by full ID.
+Verify no child remains or mount is in use before removing synthetic
+credentials, the isolated data and the generated image tag. If the drill
+was interrupted before rollback, repeat it with a fresh temporary directory
+to verify mock health and provider refusal. Never reuse the interrupted store.
+
+The store reports filesystem capacity only. The bind mount here did not
+report 1 GiB. Even an exact capacity reading cannot establish a dedicated
+durable quota. Keep the [activation checks](PROVIDER-SECURITY.md#activation-checks)
+blocked until independent evidence is available.

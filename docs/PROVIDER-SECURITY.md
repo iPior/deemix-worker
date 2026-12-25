@@ -230,19 +230,52 @@ exit status 1. The worker must leave the data directory absent.
 
 ## Activation checks
 
-Phase 11A leaves provider work disabled. Local TLS fixtures, synthetic
-process and engine tests and the [Docker rehearsal](DOCKER.md#offline-provider-rehearsal)
-cover the controls above. A passing rehearsal establishes no live compatibility.
+**Live operation is blocked.** Phase 11A was reviewed and merged. The
+[Phase 11B integration drill](DOCKER.md#offline-integration-drill) uses a
+synthetic IPC peer. The release entry point still has no provider program,
+and the exact CDN allowlist remains empty. There is no live switch. The
+offline results establish neither provider compatibility nor permission.
 
-Before Phase 11B, independently review and merge 11A, obtain explicit live
-approval and review a separate change supplying the provider program. Record
-account and content authorization, reviewed exact CDN hosts and egress rules,
-durable quota and recovery evidence, updated audit results and a private
-log, backup, crash-report and telemetry review. Establish the upstream
-revocation procedure. A disposable tmpfs cannot prove durable storage.
+| Check | Offline evidence | Still unverified |
+| --- | --- | --- |
+| Authentication | SDK and engine fixtures, atomic replacement, revoked fixture fails once | Live login, same account after rotation, upstream revocation and natural expiry |
+| Playlist and format | Two ordered inert header fixtures for each of 128, 320 and FLAC, with transfer integrity | Authorized playlist visibility, codecs, bitrates, quality and availability |
+| Isolation | Docker network disabled, local TLS transport fixtures, capped tmpfs pressure recovery and separate bind-store recreation | Actual destination enforcement and dedicated durable quota |
+| Recovery | Interrupted job fails, queue drains on controlled recreation, mock rollback | Trial host recovery, deletion and upstream session invalidation |
 
-Only after these gates, run the authorized small-playlist checks for login,
-rotation, expiry, format, progress, cancellation, transfer integrity, resume,
-acknowledgement, failures, cleanup, recovery and privacy. Revoke the session,
-remove credentials and restore disabled operation. Phase 12 covers general
-capacity, rate limits, monitoring and production deployment hardening.
+Before requesting any provisioning, require all of the following on the
+intended private host. Keep raw details local and report only pass, fail or
+blocked per check.
+
+1. Independently review the exact proposed code and image, production graph
+   and a fresh `pnpm audit --prod`. Require a clean audit and CI. Disable
+   public ingress, restart policies, core dumps, tracing, telemetry and
+   external log or backup forwarding. Verify operator control of revocation.
+2. Prove a dedicated persistent 1 GiB filesystem cap separately from free
+   space. On a disposable equivalent, verify enforcement under controlled
+   pressure, the 64 MiB reserve, recovery and unchanged SQLite and payload
+   identities across container recreation. Never fill a shared filesystem.
+3. Verify default-deny outbound enforcement with exact approved HTTPS hosts,
+   reviewed CDN names, restricted DNS, public answers, pinned peer and
+   hostname-verified TLS. Require rejection of unexpected destinations.
+   Never discover destinations by sending credentials or widening a rule.
+4. Record one authorized account, one playlist, its ordered inventory of
+   at most five eligible tracks and the agreed time window. Only authorized
+   unprotected original or public-domain recordings qualify. Obtain explicit
+   live approval for that scope and reviewed SHA before any live request.
+   A future reviewed implementation must bind actual login and playlist
+   responses to that scope and stop active and queued work at expiry.
+
+Only after these gates may the operator provision directly on the worker
+using the private file procedure above. Verify each live result separately.
+Record fallback, blocked and unavailable formats as such. Keep any supplied
+local fixtures separate. Distinguish natural expiry from simulated failure
+and revocation. Inspect logs, events, SQLite, scratch, transfers and backups
+privately before accepting results.
+
+At completion, expiry or any anomaly, stop admission and egress, stop and
+verify all worker and child processes, revoke upstream, unmount credentials
+and quarantine the private store and backups. Restore the prior disabled
+configuration and original volume. Verify unauthenticated health refusal,
+authenticated health success and provider startup refusal. Require a fresh
+review of sanitized evidence and any changed code before publication.
